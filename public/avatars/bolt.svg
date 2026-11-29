@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <path d="M26 200c0-38 30-60 74-60s74 22 74 60z" fill="#a1742c"/>
+  <path d="M128 144c28 8 46 28 46 56h-40c0-22-2-42-6-56z" fill="#845e22"/>
+  <rect x="86" y="122" width="28" height="24" rx="6" fill="#e5dcc9"/>
+  <rect x="97" y="16" width="6" height="30" rx="3" fill="#a1742c"/><circle cx="100" cy="16" r="6" fill="#a1742c"/>
+  <rect x="50" y="38" width="100" height="94" rx="30" fill="#f7f2e7"/>
+  <clipPath id="h-bolt"><rect x="50" y="38" width="100" height="94" rx="30" fill="#000"/></clipPath><circle cx="178" cy="78" r="70" fill="#e5dcc9" clip-path="url(#h-bolt)"/>
+  <rect x="66" y="82" width="68" height="12" rx="6" fill="#231b10"/><rect x="92" y="85" width="16" height="6" rx="3" fill="#f5cf7a"/>
+  
+</svg>

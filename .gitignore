@@ -1,0 +1,8 @@
+node_modules/
+data/
+*.db*
+.env
+public/vendor/
+*.log
+.netlify/
+firestore-debug.log

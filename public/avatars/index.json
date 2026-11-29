@@ -1,0 +1,82 @@
+[
+  {
+    "id": "atlas",
+    "label": "אטלס",
+    "url": "/avatars/atlas.svg"
+  },
+  {
+    "id": "nova",
+    "label": "נובה",
+    "url": "/avatars/nova.svg"
+  },
+  {
+    "id": "pixel",
+    "label": "פיקסל",
+    "url": "/avatars/pixel.svg"
+  },
+  {
+    "id": "sage",
+    "label": "סייג",
+    "url": "/avatars/sage.svg"
+  },
+  {
+    "id": "ember",
+    "label": "אמבר",
+    "url": "/avatars/ember.svg"
+  },
+  {
+    "id": "koda",
+    "label": "קודה",
+    "url": "/avatars/koda.svg"
+  },
+  {
+    "id": "luma",
+    "label": "לומה",
+    "url": "/avatars/luma.svg"
+  },
+  {
+    "id": "orbit",
+    "label": "אורביט",
+    "url": "/avatars/orbit.svg"
+  },
+  {
+    "id": "quill",
+    "label": "קוויל",
+    "url": "/avatars/quill.svg"
+  },
+  {
+    "id": "rivet",
+    "label": "ריווט",
+    "url": "/avatars/rivet.svg"
+  },
+  {
+    "id": "tali",
+    "label": "טלי",
+    "url": "/avatars/tali.svg"
+  },
+  {
+    "id": "zen",
+    "label": "זן",
+    "url": "/avatars/zen.svg"
+  },
+  {
+    "id": "bolt",
+    "label": "בולט",
+    "url": "/avatars/bolt.svg"
+  },
+  {
+    "id": "moss",
+    "label": "מוס",
+    "url": "/avatars/moss.svg"
+  },
+  {
+    "id": "echo",
+    "label": "אקו",
+    "url": "/avatars/echo.svg"
+  },
+  {
+    "id": "iris",
+    "label": "איריס",
+    "url": "/avatars/iris.svg"
+  }
+]

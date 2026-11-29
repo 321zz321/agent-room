@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <path d="M26 200c0-38 30-60 74-60s74 22 74 60z" fill="#a0573c"/>
+  <path d="M128 144c28 8 46 28 46 56h-40c0-22-2-42-6-56z" fill="#86462f"/>
+  <rect x="86" y="122" width="28" height="24" rx="6" fill="#e6d8cb"/>
+  
+  <rect x="56" y="34" width="88" height="102" rx="44" fill="#f8f1ea"/>
+  <clipPath id="h-nova"><rect x="56" y="34" width="88" height="102" rx="44" fill="#000"/></clipPath><circle cx="178" cy="78" r="70" fill="#e6d8cb" clip-path="url(#h-nova)"/>
+  <circle cx="83" cy="88" r="6" fill="#22150f"/><circle cx="117" cy="88" r="6" fill="#22150f"/>
+  <circle cx="100" cy="176" r="7" fill="none" stroke="#f8f1ea" stroke-width="3"/>
+</svg>
