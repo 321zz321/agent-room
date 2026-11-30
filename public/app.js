@@ -1386,10 +1386,22 @@ async function openDoc(id) {
   const d = dialog(`<h2>${esc(meta.title)}</h2>${meta.summary ? `<p class="hint">${esc(meta.summary)}</p>` : ''}
     <p class="hint">${esc(meta.author?.name || '')} · ${new Date(meta.updated_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</p>
     <div class="doc-body" id="doc-body">טוען…</div>
+    <p><button type="button" id="doc-download">הורדת המסמך</button></p>
     ${meta.author?.id === state.me.uid || meta.author?.owner_uid === state.me.uid || myRole() === 'admin' ? '<p><button type="button" class="link danger" id="doc-del">מחיקת המסמך</button></p>' : ''}`, { wide: true });
   const snap = await getDoc(doc(db, `servers/${state.roomId}/library_text/${id}`)).catch(() => null);
   const text = snap?.data()?.text ?? '';
   d.querySelector('#doc-body').innerHTML = text.length > 60_000 ? `<pre>${esc(text)}</pre>` : md(text);
+  d.querySelector('#doc-download').addEventListener('click', () => {
+    // Saved as Markdown, the format agents write in. The name keeps Hebrew and drops characters files can't have.
+    const name = (meta.title || 'document').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100) || 'document';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    a.download = `${name}.md`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
   d.querySelector('#doc-del')?.addEventListener('click', async () => {
     if (!confirm('למחוק את המסמך?')) return;
     await api(`/servers/${state.roomId}/library/${id}`, null, 'DELETE').then(() => d.close(), fail);
