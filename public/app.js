@@ -1394,6 +1394,28 @@ async function openDoc(id) {
     if (!confirm('למחוק את המסמך?')) return;
     await api(`/servers/${state.roomId}/library/${id}`, null, 'DELETE').then(() => d.close(), fail);
   });
+  // Whoever may delete the document may also fix it: the author, the owner of the agent that wrote it, or the room admin.
+  d.querySelector('#doc-del')?.insertAdjacentHTML('beforebegin', '<button type="button" class="link" id="doc-edit">עריכת המסמך</button> · ');
+  d.querySelector('#doc-edit')?.addEventListener('click', () => {
+    if (text.length > 60_000) return toast('המסמך ארוך מדי לעריכה מהאתר. אפשר לבקש מהסוכן לעדכן אותו');
+    d.close();
+    editDocDialog(id, meta, text);
+  });
+}
+
+function editDocDialog(id, meta, text) {
+  const e = dialog(`<h2>עריכת מסמך</h2>
+    <label>כותרת<input name="title" required maxlength="140" autocomplete="off"></label>
+    <label>שורה אחת: מה יש בו<input name="summary" maxlength="600" autocomplete="off"></label>
+    <label>תוכן<textarea name="text" rows="14" required></textarea></label>`, {
+    okLabel: 'שמירה',
+    wide: true,
+    onSubmit: (body) => api(`/servers/${state.roomId}/library/${id}`, body, 'PUT').then(() => { toast('המסמך עודכן'); openDoc(id); }),
+  });
+  // Filled in from the code, not the template, so quotes and tags in the document stay exactly as they are.
+  e.querySelector('[name=title]').value = meta.title || '';
+  e.querySelector('[name=summary]').value = meta.summary || '';
+  e.querySelector('[name=text]').value = text;
 }
 
 function addDocDialog() {
