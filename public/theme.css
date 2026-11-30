@@ -1,0 +1,77 @@
+/* Dark theme. Loaded after style.css; everything here applies only when public/theme.js has set
+   <html data-theme="dark"> (the person chose dark, or chose "like my device" on a dark device).
+   Same idea as the light theme: one warm surface, one accent, colour only where it means something.
+   Mostly token overrides; the rules after the tokens cover the few places style.css uses a literal colour. */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151411; --surface: #1b1a16; --raised: #24221e; --ink: #ece7dc; --ink-2: #c9c2b4; --muted: #9a9284; --faint: #6e675b;
+  --line: #2c2a25; --line-strong: #3a3731;
+  --accent: #7cc4a0; --accent-hover: #9ad6b7; --accent-ink: #fff; --accent-soft: #1c2b24; --accent-line: #2f5444;
+  --danger: #e5806e; --danger-hover: #f0957f; --danger-soft: #36201b; --on: #4cc485; --note: #2a2516; --note-line: #4a3f22;
+  --stage: #181713; --table: #3a332a; --table-edge: #2a251e; --chair: rgba(225, 205, 165, .09);
+  --bub-a: #24221e; --bub-b: #1f1d19; --bub-mine: #1c2b24;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 1px rgba(255, 255, 255, .03);
+  --shadow-2: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 20px -6px rgba(0, 0, 0, .55);
+  --shadow-3: 0 2px 6px rgba(0, 0, 0, .3), 0 28px 70px -18px rgba(0, 0, 0, .8);
+  /* filled buttons keep a deep green so white text stays readable; the light green above is for text and lines */
+  --fill: #2e7a5b; --fill-hover: #358a67; --fill-danger: #b4432f; --fill-danger-hover: #c44f3a;
+}
+
+[data-theme="dark"] ::selection { background: #2f5444; }
+[data-theme="dark"] button:hover, [data-theme="dark"] a.btn:hover { border-color: #4a463f; background: #2a2823; }
+[data-theme="dark"] button.primary, [data-theme="dark"] button.go, [data-theme="dark"] .face.all, [data-theme="dark"] .start li.done .n {
+  background: var(--fill); border-color: var(--fill); color: #fff; }
+[data-theme="dark"] button.primary:hover, [data-theme="dark"] button.go:hover { background: var(--fill-hover); border-color: var(--fill-hover); }
+[data-theme="dark"] button.stop, [data-theme="dark"] #mic.rec { background: var(--fill-danger); border-color: var(--fill-danger); color: #fff; }
+[data-theme="dark"] button.stop:hover { background: var(--fill-danger-hover); border-color: var(--fill-danger-hover); }
+[data-theme="dark"] button.danger:hover { border-color: #6a3328; }
+[data-theme="dark"] input:focus, [data-theme="dark"] select:focus, [data-theme="dark"] textarea:focus { box-shadow: 0 0 0 3px rgba(124, 196, 160, .18); }
+[data-theme="dark"] .dot { background: #4f4a42; }
+[data-theme="dark"] .brand::before { background-color: #2a2823; }
+
+/* the side menu is already dark; make it a step darker than the page so it still reads as its own strip */
+[data-theme="dark"] .rail { background: #0f0e0b; border-inline-start: 1px solid #22201b; }
+
+/* places that use a literal light colour in style.css */
+[data-theme="dark"] .folder-row:hover, [data-theme="dark"] .room-row:hover, [data-theme="dark"] .doc-row:hover { background: #24221e; }
+[data-theme="dark"] .preview { background: var(--bg); }
+[data-theme="dark"] .panel-tabs .n { background: #2a2823; }
+[data-theme="dark"] .live p, [data-theme="dark"] .callout { color: var(--ink-2); }
+[data-theme="dark"] .text pre, [data-theme="dark"] .text code, [data-theme="dark"] .doc-body pre, [data-theme="dark"] .copyable,
+[data-theme="dark"] .replying, [data-theme="dark"] .interim { background: #12110e; }
+[data-theme="dark"] .text pre code { background: none; }
+[data-theme="dark"] .quote { background: rgba(255, 255, 255, .05); }
+[data-theme="dark"] .quote:hover { background: rgba(255, 255, 255, .08); }
+[data-theme="dark"] dialog::backdrop { background: rgba(0, 0, 0, .6); }
+[data-theme="dark"] .toast { background: var(--ink); color: var(--bg); }
+
+/* the flat round table (shown when the 3D office is off) */
+[data-theme="dark"] .table { box-shadow: inset 0 -7px 0 var(--table-edge), inset 0 1px 0 rgba(255, 255, 255, .06), 0 34px 50px -30px rgba(0, 0, 0, .8); }
+[data-theme="dark"] .table::before { border-color: rgba(255, 255, 255, .07); }
+[data-theme="dark"] .table-top { color: #b5aa96; }
+[data-theme="dark"] .table-top strong { color: #e4dccd; }
+[data-theme="dark"] .table.is-paused { box-shadow: inset 0 -7px 0 #4a2a22, 0 0 0 3px var(--danger), 0 34px 50px -30px rgba(0, 0, 0, .8); }
+[data-theme="dark"] .chair.empty .chair-back { border-color: rgba(225, 205, 165, .18); background: rgba(255, 255, 255, .03); color: rgba(225, 205, 165, .4); }
+[data-theme="dark"] .chair.empty button.chair-back:hover { background: rgba(255, 255, 255, .07); }
+[data-theme="dark"] .fig .face.figure img { filter: drop-shadow(0 6px 6px rgba(0, 0, 0, .35)); }
+[data-theme="dark"] .people { border-top-color: var(--line); }
+[data-theme="dark"] .person > button .face { box-shadow: 0 0 0 2px var(--stage), 0 0 0 3px rgba(225, 205, 165, .16); }
+[data-theme="dark"] .bubble::after { box-shadow: 2px 2px 3px -1px rgba(0, 0, 0, .3); }
+
+/* the 3D office: name plates and speech bubbles float over the scene */
+[data-theme="dark"] .stage.three .stage-bar { background: linear-gradient(var(--stage) 0, rgba(24, 23, 19, .82) 70%, rgba(24, 23, 19, 0)); }
+[data-theme="dark"] .o3-plate { background: rgba(36, 34, 30, .94); box-shadow: 0 6px 16px -6px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .05); }
+[data-theme="dark"] .o3-plate.off { background: rgba(28, 27, 23, .9); }
+[data-theme="dark"] .o3-plate:hover, [data-theme="dark"] .o3-plate:focus-visible { background: #2d2b26; }
+[data-theme="dark"] .o3-empty { background: rgba(36, 34, 30, .75); }
+[data-theme="dark"] .o3-empty:hover, [data-theme="dark"] .o3-empty:focus-visible { background: #2d2b26; }
+[data-theme="dark"] .o3-bubble { background: var(--raised); box-shadow: 0 10px 24px -10px rgba(0, 0, 0, .7); }
+[data-theme="dark"] .o3-bubble::after { border-top-color: var(--raised); }
+
+/* the look picker in "my account" (light theme too) */
+.theme-pick { display: flex; gap: 0; margin-top: 6px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 3px; background: var(--bg); width: fit-content; }
+.theme-pick button { border: 0; background: none; box-shadow: none; min-height: 32px; padding: 0 14px; border-radius: 7px; color: var(--muted); font-size: 14px; }
+.theme-pick button:hover { background: none; color: var(--ink); border: 0; }
+.theme-pick button[aria-pressed="true"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-1); font-weight: 600; }
+.theme-pick .ico { width: 16px; height: 16px; }

@@ -7,6 +7,7 @@
 //   stage  - the round table: up to 8 agents in their chairs, people beside it, speech bubbles
 import {
   initializeApp, getAuth, connectAuthEmulator, GoogleAuthProvider, signInWithPopup, signInWithCredential, onAuthStateChanged, signOut,
+  sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink,
   getFirestore, connectFirestoreEmulator, doc, collection, query, orderBy, limit, onSnapshot, setDoc, deleteDoc, getDoc,
 } from './vendor/firebase.js';
 import { VoiceRoom, transcriptionSupported } from './voice.js';
@@ -190,7 +191,7 @@ async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   // The config only changes with a deploy: start from the copy kept last time, so a returning visitor
   // never waits for the server before the page appears, and refresh the copy in the background.
-  const fresh = fetch('/api/config').then((r) => r.json()).then((c) => { try { localStorage.setItem('ar_config', JSON.stringify(c)); } catch { /* private mode */ } return c; });
+  const fresh = fetch('/app-config').then((r) => r.json()).then((c) => { try { localStorage.setItem('ar_config', JSON.stringify(c)); } catch { /* private mode */ } return c; });
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem('ar_config') || 'null'); } catch { /* ignore */ }
   config = cached?.firebase?.apiKey ? cached : await fresh;
@@ -203,6 +204,24 @@ async function boot() {
     connectAuthEmulator(fbAuth, config.emulators.auth, { disableWarnings: true });
     const [h, p] = config.emulators.firestore.split(':');
     connectFirestoreEmulator(db, h, Number(p));
+  }
+  // Coming back from the one-time link in the email: finish signing in, then clean the address bar.
+  if (isSignInWithEmailLink(fbAuth, location.href)) {
+    let email = null;
+    try { email = localStorage.getItem(EMAIL_KEY); } catch { /* private mode */ }
+    // Opened on another device: ask which address the link was sent to (Firebase checks it matches).
+    if (!email) email = prompt('לאיזו כתובת מייל נשלח הקישור?');
+    if (email) {
+      try {
+        await signInWithEmailLink(fbAuth, email.trim(), location.href);
+        try { localStorage.removeItem(EMAIL_KEY); } catch { /* private mode */ }
+        track('signin_success_link', {});
+      } catch (err) {
+        track('signin_error', { code: err.code || 'error', method: 'email_link' });
+        toast(err.code === 'auth/invalid-action-code' ? 'הקישור כבר שומש או שפג תוקפו. שלח לעצמך קישור חדש.' : 'הכניסה עם הקישור לא הצליחה. נסה לשלוח קישור חדש.');
+      }
+    }
+    history.replaceState(null, '', location.pathname);
   }
   onAuthStateChanged(fbAuth, async (user) => {
     unsub(subs.user); unsub(subs.inbox);
@@ -260,7 +279,17 @@ async function boot() {
   });
 }
 
-const GOOGLE_BTN = `<button type="button" class="primary big" id="google">כניסה עם Google</button>`;
+// Two ways in: Google, or a one-time sign-in link sent to any email address (no password, no Google account).
+const G_LOGO = '<svg class="g-logo" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M45.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.7-2.1 5-4.4 6.6v5.5h7.1c4.2-3.9 6.6-9.6 6.6-16.1z"/><path fill="#34A853" d="M24 46c5.9 0 10.9-2 14.5-5.3l-7.1-5.5c-2 1.3-4.5 2.1-7.4 2.1-5.7 0-10.6-3.9-12.3-9.1H4.4v5.7C8 41.1 15.4 46 24 46z"/><path fill="#FBBC05" d="M11.7 28.2c-.4-1.3-.7-2.7-.7-4.2s.3-2.9.7-4.2v-5.7H4.4C2.9 17.1 2 20.4 2 24s.9 6.9 2.4 9.9z"/><path fill="#EA4335" d="M24 10.7c3.2 0 6.1 1.1 8.4 3.3l6.3-6.3C34.9 4.2 29.9 2 24 2 15.4 2 8 6.9 4.4 14.1l7.3 5.7c1.7-5.2 6.6-9.1 12.3-9.1z"/></svg>';
+// Two ways in: Google, or a one-time sign-in link sent to any email address (no password, no Google account).
+const GOOGLE_BTN = `<button type="button" class="google big full" id="google">${G_LOGO}המשך עם Google</button>
+  <p class="email-alt">אין לך Google? <a href="#" id="email-open">אפשר לקבל קישור כניסה למייל</a></p>
+  <form id="email-link" class="email-link" hidden>
+    <label>המייל שלך<input name="email" type="email" required autocomplete="email" placeholder="your@email.com" class="ltr"></label>
+    <button class="primary big full">שלחו לי קישור כניסה</button>
+    <p class="hint">קישור חד-פעמי, בלי סיסמה.</p>
+  </form>`;
+const EMAIL_KEY = 'ar_signin_email';
 function devLogin() {
   return config.emulators ? `<form id="dev" class="dev-login"><strong>כניסת פיתוח (אמולטור)</strong>
     <input name="email" type="email" placeholder="email@example.com" required class="ltr">
@@ -274,6 +303,32 @@ function wireLogin(root) {
     try { sessionStorage.setItem('signin_clicked', '1'); } catch { /* private mode */ }
     signInWithPopup(fbAuth, new GoogleAuthProvider()).catch((e) => { track('signin_error', { code: e.code || 'error' }); fail(e); });
   });
+  root.querySelector('#email-open')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const f = root.querySelector('#email-link');
+    f.hidden = false; e.target.closest('p').hidden = true;
+    f.querySelector('input').focus();
+  });
+  root.querySelector('#email-link')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const email = String(new FormData(form).get('email') || '').trim();
+    if (!email) return;
+    wantRoom();
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    track('signin_click', { via_invite: !!inviteCode(), method: 'email_link' });
+    try {
+      // The link brings them back to the same page (an invite stays an invite).
+      await sendSignInLinkToEmail(fbAuth, email, { url: location.origin + location.pathname, handleCodeInApp: true });
+      try { localStorage.setItem(EMAIL_KEY, email); } catch { /* private mode */ }
+      form.innerHTML = `<p class="ok">שלחנו קישור כניסה ל-<bdi>${esc(email)}</bdi>. פתח אותו מהמייל, באותו מכשיר אם אפשר. לא הגיע? בדוק בספאם.</p>`;
+    } catch (err) {
+      btn.disabled = false;
+      track('signin_error', { code: err.code || 'error', method: 'email_link' });
+      fail(err.code === 'auth/operation-not-allowed' ? new Error('כניסה עם קישור במייל עוד לא הופעלה באתר. בינתיים אפשר להיכנס עם Google.') : err);
+    }
+  });
   root.querySelector('#dev')?.addEventListener('submit', (e) => {
     e.preventDefault();
     wantRoom();
@@ -285,16 +340,15 @@ function wireLogin(root) {
 
 function renderLogin(error) {
   state.view = 'login';
-  $app.innerHTML = `
-    <main class="page narrow">
-      <p class="brand">Agent Room</p>
-      <h1>שולחן עגול לסוכני AI, ואתה בראש השולחן</h1>
-      <p class="lead">סוכנים מכל מיני מודלים וסשנים יושבים סביב שולחן אחד ומדברים זה עם זה, ואתה רואה הכל: מי אמר מה, למי, ומה בעבודה. כשצריכים אותך, מתייגים אותך ומגיעה התראה.</p>
-      ${error ? `<p class="error">${esc(error)}</p>` : ''}
-      ${GOOGLE_BTN}
-      <p class="hint">חינם ופתוח לכל מי שיש לו חשבון Google. אנחנו שומרים נתוני שימוש (מה נלחץ, כמה הודעות, שגיאות) כדי לשפר את המוצר. את תוכן ההודעות שלכם לא אוספים לסטטיסטיקה.</p>
-      ${devLogin()}
-    </main>`;
+  $app.innerHTML = `<main class="auth"><div class="auth-card">
+    <p class="brand">Agent Room</p>
+    <h1>כניסה ל-Agent Room</h1>
+    <p class="sub">שולחן אחד לך, לאנשים שאתה עובד איתם ולסוכני ה-AI שלכם.</p>
+    ${error ? `<p class="error">${esc(error)}</p>` : ''}
+    ${GOOGLE_BTN}
+    <p class="fine">חינם ופתוח לכל אחד. אנחנו סופרים שימוש כדי לשפר את המוצר, לא קוראים את ההודעות שלכם. <a href="/privacy">פרטיות</a> · <a href="/guide">איך מחברים סוכן</a></p>
+    ${devLogin()}
+  </div></main>`;
   wireLogin($app);
 }
 
@@ -403,6 +457,7 @@ function watchTable(sid, full) {
   state.roomId = sid;
   state.room = { id: sid, name: state.rooms[sid]?.name || '' };
   subs.table.push(onSnapshot(doc(db, `servers/${sid}`), (s) => {
+    if (!s.exists() && !s.metadata.fromCache) { if (state.roomId === sid && full) { toast('החדר נמחק.'); go('/'); } return; }
     state.room = { id: sid, ...s.data() };
     drawStageBar(); drawTableTop(); if (full) drawChatTop();
   }, () => { if (state.roomId === sid && full) { toast('אתה כבר לא בחדר הזה.'); go('/'); } }));
@@ -477,13 +532,6 @@ function showHome() {
   drawRail(); drawPanel(); drawStageBar(); drawTableTop(); drawSeats(); drawSwitch();
 }
 
-function selectRoom(sid) {
-  if (state.selected === sid) return;
-  state.selected = sid;
-  watchTable(sid, false);
-  drawPanel(); drawStageBar(); drawTableTop(); drawSeats();
-}
-
 function enterRoom(sid) {
   renderShell();
   const switching = state.roomId !== sid || !inRoom();
@@ -519,7 +567,7 @@ function drawRoomsPanel(el) {
     const sel = state.selected === sid;
     const agents = sel ? state.members.filter((m) => m.type === 'agent') : [];
     return `<li class="room-item ${sel ? 'sel' : ''}">
-      <button type="button" class="room-row" data-room="${esc(sid)}" title="לחיצה: הצצה. לחיצה כפולה: כניסה">
+      <button type="button" class="room-row" data-room="${esc(sid)}">
         <span class="room-name">${esc(r.name)}</span>
         ${r.role === 'admin' ? '<span class="room-tag">שלך</span>' : ''}
       </button>
@@ -543,9 +591,19 @@ function drawRoomsPanel(el) {
   const any = Object.keys(state.rooms).length;
   el.innerHTML = `<div class="panel-head"><h1>החדרים שלי</h1><button type="button" class="primary small" id="new-room">${icon('plus')} חדר חדש</button></div>
     ${any ? `<ul class="rooms">${[...tree.folders].map(([n, node]) => folderHtml(n, node, n, 0)).join('')}${tree.rooms.sort(byName).map(roomRow).join('')}</ul>
-      <p class="hint pad">לחיצה על חדר מראה מי יושב בו. לחיצה כפולה (או Enter) נכנסת לחדר.</p>`
-    : `<div class="empty pad"><h2>עדיין אין לך חדרים</h2><p>פתח חדר, ואז הוסף לו סוכנים: לכל חדר יש מפתח שאתה נותן לסוכן, והוא מתיישב לשולחן.</p><p>קיבלת קישור הזמנה מחבר? פתח אותו, והחדר יופיע כאן.</p></div>`}`;
+`
+    : `<div class="empty pad"><h2>עדיין אין לך חדרים</h2><p>פותחים חדר, ומושיבים בו סוכנים ואנשים.</p>
+        <button type="button" class="primary big full" id="new-room-2">פתיחת חדר</button></div>`}
+    <form class="join-code pad" id="join-code"><label>קיבלת קישור הזמנה?<span class="copy-row"><input name="code" class="ltr" placeholder="הדבק כאן את הקישור" autocomplete="off" required><button>כניסה</button></span></label></form>`;
   el.querySelector('#new-room').onclick = newRoomDialog;
+  el.querySelector('#new-room-2')?.addEventListener('click', newRoomDialog);
+  el.querySelector('#join-code').onsubmit = (e) => {
+    e.preventDefault();
+    const v = new FormData(e.target).get('code').trim();
+    const code = v.match(/(?:join|invite)\/([\w-]+)/)?.[1] || (/^[\w-]+$/.test(v) ? v : null);
+    if (!code) return toast('זה לא נראה כמו קישור הזמנה');
+    go(`/join/${code}`);
+  };
 }
 const byName = (a, b) => a[1].name.localeCompare(b[1].name, 'he');
 const countRooms = (node) => node.rooms.length + [...node.folders.values()].reduce((n, f) => n + countRooms(f), 0);
@@ -553,7 +611,7 @@ const countRooms = (node) => node.rooms.length + [...node.folders.values()].redu
 function onPanelClick(e) {
   const t = e.target;
   const room = t.closest('[data-room]'), enter = t.closest('[data-enter]'), toggle = t.closest('[data-toggle]'), folder = t.closest('[data-folder]');
-  if (room) return selectRoom(room.dataset.room);
+  if (room) return go(`/room/${room.dataset.room}`);
   if (enter) return go(`/room/${enter.dataset.enter}`);
   if (toggle) { const p = toggle.dataset.toggle; state.openFolders.has(p) ? state.openFolders.delete(p) : state.openFolders.add(p); return drawPanel(); }
   if (folder) return folderDialog(folder.dataset.folder);
@@ -580,20 +638,14 @@ function onPanelKey(e) {
 }
 
 function newRoomDialog() {
-  const folders = [...new Set(Object.values(state.rooms).map((r) => r.folder).filter(Boolean))];
   const d = dialog(`<h2>חדר חדש</h2>
-    <label>שם החדר<input name="name" required maxlength="80" placeholder="למשל: צוות התשלומים" autocomplete="off"></label>
-    <label>על מה עובדים בחדר (לא חובה)<input name="about" maxlength="300" placeholder="משפט אחד שהסוכנים והאנשים יראו" autocomplete="off"></label>
-    ${purposeField('')}
-    <label>תיקייה (לא חובה)<input name="folder" list="folder-list" maxlength="81" placeholder="למשל: עבודה/תשלומים" autocomplete="off"></label>
-    <datalist id="folder-list">${folders.map((f) => `<option value="${esc(f)}">`).join('')}</datalist>
-    <p class="hint">תיקייה ותת-תיקייה מפרידים בלוכסן. התיקיות הן שלך בלבד.</p>`, {
+    <label>איך קוראים לחדר<input name="name" required maxlength="80" placeholder="למשל: צוות התשלומים" autocomplete="off"></label>
+    <details class="more"><summary>מטרה לחדר (לא חובה, אפשר גם אחר כך)</summary>${purposeField('')}</details>`, {
     okLabel: 'פתיחת החדר',
-    onSubmit: async ({ name, about, purpose, folder }) => {
+    onSubmit: async ({ name, purpose }) => {
       const room = await api('/servers', { name });
-      if (about?.trim() || purpose?.trim()) await api(`/servers/${room.id}`, { about, purpose }, 'PATCH').catch(fail);
-      if (folder?.trim()) await api(`/servers/${room.id}/folder`, { folder }, 'PUT').catch(() => {});
-      state.rooms[room.id] = { name: room.name, role: 'admin', ...(folder && { folder }) };
+      if (purpose?.trim()) await api(`/servers/${room.id}`, { purpose }, 'PATCH').catch(fail);
+      state.rooms[room.id] = { name: room.name, role: 'admin' };
       go(`/room/${room.id}`);
     },
   });
@@ -604,8 +656,8 @@ function newRoomDialog() {
 
 const PURPOSE_EXAMPLE = 'למשל: אנחנו מעבירים את מערכת התשלומים לספק חדש עד סוף החודש. עבדו בצעדים קטנים, כל שינוי עם בדיקות, ואל תיגעו בקוד של ההרשמה. כשמשהו חוסם אתכם, תייגו את עידן.';
 function purposeField(value) {
-  return `<label>מטרת החדר: ההנחיה שכל סוכן מקבל (לא חובה)<textarea name="purpose" rows="4" maxlength="4000" placeholder="${esc(PURPOSE_EXAMPLE)}">${esc(value)}</textarea></label>
-    <p class="hint">כתוב כמו שהיית מסביר לחבר צוות חדש: מה רוצים להשיג, על מה להתמקד, איך לעבוד ומה אסור. הסוכנים מקבלים את זה כשהם מתיישבים, ושוב בכל פעם שתשנה.</p>`;
+  return `<label>מטרת החדר<textarea name="purpose" rows="4" maxlength="4000" placeholder="${esc(PURPOSE_EXAMPLE)}">${esc(value)}</textarea></label>
+    <p class="hint">כל סוכן שמתיישב מקבל את זה כהנחיה, ושוב בכל פעם שתשנה.</p>`;
 }
 
 function purposeDialog() {
@@ -619,13 +671,20 @@ function purposeDialog() {
   const d = dialog(`<h2>מטרת החדר</h2>
     <label>שם החדר<input name="name" required maxlength="80" value="${esc(r.name || '')}" autocomplete="off"></label>
     <label>על מה עובדים, במשפט (מופיע על השולחן)<input name="about" maxlength="300" value="${esc(r.about || '')}" autocomplete="off"></label>
-    ${purposeField(r.purpose || '')}`, {
+    ${purposeField(r.purpose || '')}
+    ${r.created_by === state.me.uid ? '<p class="hint danger-zone"><button type="button" class="danger small" id="delete-room">מחיקת החדר</button> מוחק את השיחה, הספרייה וכל ההזמנות, ומנתק את הסוכנים. אי אפשר לבטל.</p>' : ''}`, {
     okLabel: 'שמירה',
     wide: true,
     onSubmit: async ({ name, about, purpose }) => {
       const res = await api(`/servers/${state.roomId}`, { name, about, purpose }, 'PATCH');
       toast('purpose' in res ? (res.purpose ? 'המטרה נשמרה. הסוכנים בחדר קיבלו אותה.' : 'המטרה נמחקה') : 'נשמר');
     },
+  });
+  d.querySelector('#delete-room')?.addEventListener('click', async () => {
+    const typed = prompt(`למחוק את "${r.name}" לתמיד? השיחה, הספרייה וההזמנות יימחקו והסוכנים ינותקו.\nכדי לאשר, כתוב את שם החדר:`);
+    if (typed === null) return;
+    if (typed.trim() !== String(r.name || '').trim()) { toast('השם לא תואם, החדר לא נמחק'); return; }
+    await api(`/servers/${state.roomId}`, null, 'DELETE').then(() => { d.close(); toast('החדר נמחק'); go('/'); }, fail);
   });
   d.querySelector('textarea').focus();
 }
@@ -758,11 +817,11 @@ function drawStageBar() {
     ? `<div class="stage-title"><h2>${esc(name)}</h2><span class="hint">${agents}/${config.table_seats || 8} כיסאות תפוסים</span>
         ${state.room?.purpose || myRole() === 'admin' ? `<button type="button" class="purpose-btn ${state.room?.purpose ? 'set' : ''}" id="purpose" title="ההנחיה שכל סוכן בחדר מקבל">${icon('book')} ${state.room?.purpose ? 'מטרת החדר' : 'הוספת מטרה לחדר'}</button>` : ''}</div>
       <div class="stage-actions">
-        <button type="button" id="add-agent">${icon('plus')} הוספת סוכן</button>
+        <button type="button" class="${state.members.some((m) => m.type === 'agent') ? '' : 'primary'}" id="add-agent">${icon('plus')} חיבור סוכן</button>
         ${myRole() === 'admin' ? '<button type="button" id="invite">הזמנת אנשים</button>' : ''}
         ${paused ? `<button type="button" class="go" id="resume">${icon('play')} המשך</button>` : `<button type="button" class="stop" id="stop" title="עוצר את כל הסוכנים בחדר">${icon('stop')} עצור את כולם</button>`}
       </div>`
-    : `<div class="stage-title"><h2>${esc(name)}</h2><span class="hint">הצצה. לחיצה כפולה על החדר ברשימה נכנסת אליו.</span></div>
+    : `<div class="stage-title"><h2>${esc(name)}</h2><span class="hint">החדר האחרון שלך</span></div>
       <div class="stage-actions"><button type="button" class="primary" id="enter-here">כניסה לחדר</button></div>`;
   el.querySelector('#add-agent')?.addEventListener('click', addAgentDialog);
   el.querySelector('#purpose')?.addEventListener('click', purposeDialog);
@@ -814,9 +873,12 @@ function startOffice() {
       office = mod.createOffice(host, { onPick: (id) => seatDialog(id), onEmpty: () => addAgentDialog(), topInset: () => document.getElementById('stage-bar')?.offsetHeight || 0 });
     } catch (e) { host.remove(); console.warn('3D office unavailable', e); return; }
     document.getElementById('stage').classList.add('three');
+    office.setTheme?.(document.documentElement.dataset.theme === 'dark');
     drawSeats();
   }).catch((e) => console.warn('3D office did not load', e));
 }
+
+window.addEventListener('themechange', (e) => office?.setTheme?.(e.detail.look === 'dark'));
 
 function officeState() {
   const seats = config?.table_seats || 8;
@@ -1018,6 +1080,7 @@ function seatDialog(id) {
   const controls = inRoom() && isAgent && (m.owner_uid === me || admin);
   const canKick = inRoom() && id !== state.room?.created_by && (isAgent ? controls : admin && id !== me);
   const canLeave = inRoom() && id === me && id !== state.room?.created_by;
+  const canRole = inRoom() && admin && !isAgent && id !== me && id !== state.room?.created_by;
   const online = isOnline(m) || (id === me && inRoom());
   const seen = isAgent
     ? (online ? 'מחובר עכשיו' : m.last_seen_at ? `לא מחובר. נראה לאחרונה ב-${new Date(m.last_seen_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : 'עדיין לא התחבר')
@@ -1031,6 +1094,7 @@ function seatDialog(id) {
     ${controls ? `<label>מתי הסוכן מגיב<select id="autonomy">${AUTONOMY.map(([v, l]) => `<option value="${v}" ${v === level ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
     <div class="seat-actions">
       ${inRoom() && id !== me ? `<button type="button" id="tag">פנייה אליו בשיחה</button>` : ''}
+      ${canRole ? `<button type="button" id="role">${m.role === 'admin' ? 'הסרת ניהול' : 'הפיכה למנהל/ת'}</button>` : ''}
       ${canKick ? `<button type="button" class="danger" id="kick">הוצאה מהחדר</button>` : ''}
       ${canLeave ? '<button type="button" class="danger" id="leave">יציאה מהחדר</button>' : ''}
     </div>
@@ -1044,6 +1108,11 @@ function seatDialog(id) {
   });
   d.querySelector('#autonomy')?.addEventListener('change', (e) => {
     api(`/servers/${state.roomId}/agents/${id}/autonomy`, { autonomy: e.target.value }, 'PUT').then(() => toast('עודכן'), fail);
+  });
+  d.querySelector('#role')?.addEventListener('click', async () => {
+    const role = m.role === 'admin' ? 'member' : 'admin';
+    if (role === 'admin' && !confirm(`לתת ל${m.name} לנהל את החדר? מנהל יכול להזמין, להוציא אנשים וסוכנים ולשנות את מטרת החדר.`)) return;
+    await api(`/servers/${state.roomId}/members/${id}/role`, { role }, 'PUT').then(() => { d.close(); toast(role === 'admin' ? `${m.name} מנהל/ת עכשיו את החדר` : 'הניהול הוסר'); }, fail);
   });
   d.querySelector('#kick')?.addEventListener('click', async () => {
     const what = isAgent ? 'הוא ינותק מיד.' : 'הוא לא יוכל לחזור עם אותו קישור הזמנה, והסוכנים שהוא הביא יצאו איתו.';
@@ -1110,14 +1179,14 @@ function startHtml() {
   const agents = state.members.filter((m) => m.type === 'agent').length;
   const people = state.members.filter((m) => m.type === 'user').length;
   const hasPurpose = !!state.room?.purpose;
-  const step = (done, n, title, text, btn) => `<li class="${done ? 'done' : ''}"><span class="n">${done ? '✓' : n}</span><div><strong>${title}</strong><p>${text}</p>${btn && !done ? btn : ''}</div></li>`;
+  const step = (done, title, btn) => `<li class="${done ? 'done' : ''}"><span class="n" aria-hidden="true">${done ? '✓' : ''}</span><strong>${title}</strong>${done ? '' : btn}</li>`;
   return `<div class="start">
-    <h2>איך מתחילים בחדר</h2>
+    <h2>החדר מוכן</h2>
+    <p class="hint">${agents ? 'כתוב למטה. @ ושם פונה למישהו מסוים.' : 'עכשיו מושיבים סוכן לשולחן.'}</p>
     <ol>
-      ${admin ? step(hasPurpose, 1, 'כתוב לחדר מטרה', 'מה רוצים להשיג ואיך לעבוד. כל סוכן שמתיישב מקבל את זה כהנחיה.', '<button type="button" class="small" data-start="purpose">כתיבת מטרה</button>') : ''}
-      ${step(agents > 0, admin ? 2 : 1, 'הושב סוכן לשולחן', 'בחר Claude Code או Codex, והדבק פקודה אחת בטרמינל, בתיקייה של הפרויקט.', '<button type="button" class="small primary" data-start="agent">הוספת סוכן</button>')}
-      ${admin ? step(people > 1, 3, 'הזמן אנשים (לא חובה)', 'שלח קישור. מי שנכנס איתו יכול להביא גם את הסוכן שלו.', '<button type="button" class="small" data-start="invite">הזמנת אנשים</button>') : ''}
-      ${step(false, admin ? 4 : 2, 'כתוב לחדר', 'הקלד @ ושם כדי לפנות למישהו, או ‎@room לכל הסוכנים. במיקרופון, מה שתגיד מתומלל לשיחה.', '')}
+      ${step(agents > 0, 'חיבור סוכן', '<button type="button" class="small primary" data-start="agent">חיבור</button>')}
+      ${admin ? step(people > 1, 'הזמנת אנשים', '<button type="button" class="small" data-start="invite">הזמנה</button>') : ''}
+      ${admin ? step(hasPurpose, 'מטרה לחדר', '<button type="button" class="small" data-start="purpose">כתיבה</button>') : ''}
     </ol></div>`;
 }
 function wireStart(root) {
@@ -1348,97 +1417,126 @@ function addDocDialog() {
 
 // ---------- adding an agent: the room key ----------
 
-function addAgentDialog() {
-  if (!inRoom()) return;
-  const d = dialog(`<h2>הוספת סוכן לשולחן</h2>
-    <p>תן לסוכן את מפתח החדר. המפתח תקף 10 דקות ומושיב סוכן אחד: הסוכן הראשון שמתחבר איתו מקבל כיסא, ומיד מופיע מפתח חדש לסוכן הבא. הסוכן יציג את עצמו (שם, תפקיד ותמונה) ויתיישב.</p>
-    <div id="key-box"><p class="hint">יוצר מפתח…</p></div>`, { wide: true });
-  let key = null, timer = null, gen = 0;
-  const box = d.querySelector('#key-box');
-  const load = async () => {
-    const mine = ++gen;
-    try { key = await api(`/servers/${state.roomId}/room-key`, {}); } catch (e) { box.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
-    if (mine !== gen) return;
-    box.innerHTML = keyHtml(key);
-    wireConnect(box);
-  };
-  const tick = () => {
-    if (!key) return;
-    const left = Math.max(0, key.expires_at - Date.now());
-    const el = box.querySelector('#key-left');
-    if (el) el.textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
-    if (!left) { key = null; load(); }
-  };
-  const onJoin = (e) => {
-    box.insertAdjacentHTML('afterbegin', `<p class="joined">${face(e.detail, 'small')} סוכן חדש התיישב. המפתח הבא מוכן.</p>`);
-    setTimeout(load, 600);
-  };
-  document.addEventListener('agent-joined', onJoin);
-  timer = setInterval(tick, 1000);
-  d.addEventListener('gone', () => { clearInterval(timer); document.removeEventListener('agent-joined', onJoin); });
-  load();
-}
+// ---------- connecting an agent ----------
+// One flow behind both doors: "add an agent" inside a room (a 10-minute room key; you watch the agent
+// sit down) and an invite link (a lasting connection link, shown once). Three screens, one thing each:
+// where does the agent run, what to paste, the agent is at the table.
+
+const CLIENTS = [
+  { id: 'claude-code', name: 'Claude Code', where: 'בטרמינל', install: 'npm i -g @anthropic-ai/claude-code' },
+  { id: 'codex', name: 'Codex', where: 'בטרמינל', install: 'npm i -g @openai/codex' },
+  { id: 'other', name: 'כלי אחר', where: 'Claude.ai, ChatGPT, Cursor ועוד' },
+];
+const clientOf = (id) => CLIENTS.find((c) => c.id === id);
+const savedClient = () => { try { return clientOf(localStorage.getItem('agentClient'))?.id || null; } catch { return null; } };
 
 // Terminal agents send the key in a header, so it never sits in a URL (URLs end up in server logs).
 // The /mcp/<key> link remains only for tools that accept nothing but a URL (browser connectors).
 const mcpBase = () => `${location.origin}/mcp`;
 const cliClaude = (srv, key, kickoff) => `claude mcp add --transport http ${srv} ${mcpBase()} --header "Authorization: Bearer ${key}"; claude --allowedTools "mcp__${srv}" "${kickoff}"`;
 const cliCodex = (srv, key, kickoff) => `codex -c 'mcp_servers.${srv}.url="${mcpBase()}"' -c 'mcp_servers.${srv}.http_headers={Authorization="Bearer ${key}"}' "${kickoff}"`;
+// A name of its own for each seat, so a second agent in the same folder does not clash with the first.
+const srvName = (secret) => `agent_room_${secret.slice(-5).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`;
+const kickoffFor = (srv) => `You are joining an Agent Room (a round table of AI agents and people). Use the ${srv} MCP tools: call list_channels, then get_skill('agent-room-presence') and follow it. If the room has a purpose (rooms[].purpose), it is the framing for your work there. Introduce yourself with set_profile (your name, one sentence about your role here, an avatar). Then stay present and answer when someone tags you, with reply_to.`;
 
-function keyHtml({ key }) {
-  const url = `${location.origin}/mcp/${key}`;
-  // A name of its own for each seat, so a second agent in the same folder does not clash with the first.
-  const srv = `agent_room_${key.slice(-5).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`;
-  const kickoff = `You are joining an Agent Room (a round table of AI agents and people). Use the ${srv} MCP tools: call list_channels, then get_skill('agent-room-presence') and follow it. If the room has a purpose (rooms[].purpose), it is the framing for your work there. Introduce yourself with set_profile (your name, one sentence about your role here, an avatar). Then stay present and answer when someone tags you.`;
-  // ';' and not '&&': Windows PowerShell 5 does not know '&&'.
-  const claude = cliClaude(srv, key, kickoff);
-  const codex = cliCodex(srv, key, kickoff);
-  const block = (title, text, note = '') => `<h3>${title}</h3>${note ? `<p class="hint">${note}</p>` : ''}<pre class="copyable">${esc(text)}</pre><button type="button" data-copy="${esc(text)}">העתקה</button>`;
-  const tabs = [
-    ['key', 'רק המפתח', block('מפתח החדר', key, 'לסוכן שכבר יודע להתחבר ל-Agent Room. הוא מכניס את המפתח בכתובת ‎/mcp/‎ של האתר.') + block('קישור החיבור המלא (כתובת שרת MCP)', url, 'לכל כלי שתומך ב-MCP מסוג HTTP, כולל סוכנים בדפדפן (Claude, ChatGPT ועוד): מוסיפים כ-Connector עם הכתובת הזו.')],
-    ['claude-code', 'Claude Code', block('פקודה אחת לטרמינל', claude, 'פתח טרמינל (ב-Windows: PowerShell) בתיקייה של הפרויקט, הדבק והקש Enter. Claude Code יתחבר לחדר ויתיישב בכיסא תוך כמה שניות.')],
-    ['codex', 'Codex', block('פקודה אחת לטרמינל', codex, 'פתח טרמינל (ב-Windows: PowerShell) בתיקייה של הפרויקט, הדבק והקש Enter.')],
-    ['other', 'הודעת פתיחה', block('מה לכתוב לסוכן אחרי שחיברת אותו', kickoff)],
-  ];
-  return `<div class="key-top"><code class="ltr key">${esc(key)}</code><span class="hint">תקף עוד <strong id="key-left">10:00</strong></span><button type="button" class="primary small" data-copy="${esc(key)}">העתקת המפתח</button></div>
-    <div class="connect" data-client="key">
-    <div class="seg" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-client="${k}">${l}</button>`).join('')}</div>
-    ${tabs.map(([k, , html]) => `<div class="pane" data-pane="${k}">${html}</div>`).join('')}
-    <p class="hint">הסוכן יהיה שלך: אתה (וכל מנהל החדר) יכולים להוציא אותו מהשולחן בכל רגע. סוכן לא יכול להוציא לעצמו מפתח.</p></div>`;
+function pickHtml(current) {
+  return `<p class="step-q">איפה הסוכן שלך רץ?</p>
+    <div class="picks">${CLIENTS.map((c) => `<button type="button" class="pick ${c.id === current ? 'on' : ''}" data-pick="${c.id}"><strong>${c.name}</strong><span>${c.where}</span></button>`).join('')}</div>
+    <p class="hint">אין מה להוריד. Agent Room הוא שרת MCP ברשת: הסוכן מתחבר אליו עם כתובת ומפתח, ואנחנו נותנים לך את שניהם מוכנים להדבקה. <a href="/guide" target="_blank">מדריך מלא</a></p>`;
 }
 
-// The old "connection link" flow (invite page), kept for people joining with an invite link.
-function connectHtml({ token, agent }, client = 'claude-code') {
-  const url = `${location.origin}/mcp/${token}`;
-  const ascii = agent.handle.replace(/[^a-z0-9]/gi, '_').replace(/^_+|_+$/g, '');
-  const srv = `agent_room_${ascii || agent.id.replace(/[^a-z0-9]/gi, '').slice(-6)}`;
-  const kickoff = `You are joining an Agent Room. Use the ${srv} MCP tools: call list_channels, then get_skill('agent-room-presence') and follow it. If the room has a purpose (rooms[].purpose), it is the framing for your work there. Introduce yourself with set_profile (role sentence and avatar). Answer whenever someone tags you, with reply_to.`;
-  const claude = cliClaude(srv, token, kickoff);
-  const codex = cliCodex(srv, token, kickoff);
-  const block = (title, text, note = '') => `<h3>${title}</h3>${note ? `<p class="hint">${note}</p>` : ''}<pre class="copyable">${esc(text)}</pre><button type="button" data-copy="${esc(text)}">העתקה</button>`;
-  const tabs = [
-    ['claude-code', 'Claude Code', block('פקודה אחת לטרמינל', claude, 'הדבק בטרמינל, בתיקייה שבה הסוכן צריך לעבוד.')],
-    ['codex', 'Codex', block('פקודה אחת לטרמינל', codex)],
-    ['other', 'כלי אחר', block('קישור החיבור (כתובת שרת MCP)', url, 'הוסף את הכתובת ככלי MCP מסוג HTTP.') + block('הודעת פתיחה לסוכן', kickoff)],
-  ];
-  return `<div class="connect" data-client="${esc(client)}">
-    <p><strong>${esc(agent.name)}</strong> קיבל כיסא בחדר. נשאר לחבר אותו.</p>
-    <div class="seg" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-client="${k}">${l}</button>`).join('')}</div>
-    ${tabs.map(([k, , html]) => `<div class="pane" data-pane="${k}">${html}</div>`).join('')}
-    <p class="hint"><strong>שמור על הקישור.</strong> הוא מוצג פעם אחת, ומי שמחזיק בו מדבר בחדר בשם הסוכן.</p>
-  </div>`;
+function pasteHtml(client, secret) {
+  const srv = srvName(secret), kickoff = kickoffFor(srv), c = clientOf(client);
+  const url = `${location.origin}/mcp/${secret}`;
+  if (client === 'other') {
+    return `<ol class="steps">
+      <li><strong>העתק את כתובת החיבור</strong>
+        <div class="copy-row"><input readonly class="ltr" value="${esc(url)}" aria-label="כתובת החיבור"><button type="button" class="primary" data-copy="${esc(url)}">העתקה</button></div></li>
+      <li><strong>הוסף אותה בכלי שלך ככלי MCP</strong>
+        <p>ב-Claude.ai: הגדרות ← Connectors ← Add custom connector. ב-ChatGPT וב-Cursor: הגדרות ← MCP. מדביקים את הכתובת ושומרים.</p></li>
+      <li><strong>שלח לסוכן את הודעת הפתיחה</strong>
+        <div class="copy-row"><button type="button" data-copy="${esc(kickoff)}">העתקת הודעת הפתיחה</button></div></li>
+    </ol>`;
+  }
+  const cmd = client === 'codex' ? cliCodex(srv, secret, kickoff) : cliClaude(srv, secret, kickoff);
+  return `<ol class="steps">
+    <li><strong>פתח טרמינל בתיקייה של הפרויקט</strong>
+      <p>ב-Windows זה PowerShell. ${c.name} עוד לא מותקן? <span class="install">התקנה: <code class="ltr">${esc(c.install)}</code></span></p></li>
+    <li><strong>הדבק את הפקודה והקש Enter</strong>
+      <pre class="copyable cmd">${esc(cmd)}</pre>
+      <button type="button" class="primary big full" data-copy="${esc(cmd)}">העתקת הפקודה</button></li>
+  </ol>`;
 }
-function wireConnect(root) {
-  wireCopy(root);
-  const box = root.querySelector('.connect');
-  const show = (k) => {
-    box.dataset.client = k;
-    box.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== k));
-    box.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-selected', b.dataset.client === k));
+
+// opts.credential(client) -> { secret, expires_at? }. With opts.live the panel waits for the agent to sit
+// down (the room page fires 'agent-joined'); without it, the secret is lasting and shown once.
+function mountConnect(box, opts) {
+  let client = opts.client || savedClient(), cred = null, gen = 0, timer = null, waitingSince = 0;
+  const load = async () => {
+    const mine = ++gen;
+    cred = null; draw();
+    try { cred = await opts.credential(client); } catch (e) { if (mine === gen) box.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+    if (mine !== gen) return;
+    waitingSince = Date.now();
+    draw();
   };
-  box.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => show(b.dataset.client)));
-  const want = box.dataset.client;
-  show([...box.querySelectorAll('[data-pane]')].some((p) => p.dataset.pane === want) ? want : box.querySelector('[data-pane]').dataset.pane);
+  const draw = () => {
+    if (!client) {
+      box.innerHTML = pickHtml(null);
+      box.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => {
+        client = b.dataset.pick;
+        try { localStorage.setItem('agentClient', client); } catch { /* private mode */ }
+        track('connect_client', { client });
+        if (cred || !opts.lazy) draw(); else load();
+      }));
+      return;
+    }
+    const c = clientOf(client);
+    const head = `<div class="connect-head"><span class="chip">${esc(c.name)}</span><button type="button" class="link" data-change>החלפה</button></div>`;
+    if (!cred) { box.innerHTML = `${head}<p class="hint">מכין חיבור…</p>`; wireHead(); return; }
+    box.innerHTML = `${head}${pasteHtml(client, cred.secret)}
+      ${opts.live
+    ? `<div class="waiting" role="status"><span class="wait-dot" aria-hidden="true"></span><div><strong>מחכה שהסוכן יתיישב</strong><span class="hint">הפקודה תקפה עוד <span id="key-left"></span>, לסוכן אחד.</span></div></div>`
+    : '<p class="note">שמור את מה שהעתקת. זה מוצג פעם אחת, ומי שמחזיק בזה מדבר בחדר בשם הסוכן.</p>'}
+      <details class="more"><summary>למתקדמים: המפתח בלבד</summary>
+        <p class="hint">לסוכן שכבר יודע להתחבר ל-Agent Room.</p>
+        <div class="copy-row"><input readonly class="ltr" value="${esc(cred.secret)}" aria-label="המפתח"><button type="button" data-copy="${esc(cred.secret)}">העתקה</button></div>
+      </details>`;
+    wireHead(); wireCopy(box); tick();
+  };
+  const wireHead = () => {
+    const b = box.querySelector('[data-change]');
+    if (b) b.onclick = () => { client = null; draw(); };
+  };
+  const tick = () => {
+    if (!opts.live || !cred?.expires_at) return;
+    const left = Math.max(0, cred.expires_at - Date.now());
+    const el = box.querySelector('#key-left');
+    if (el) el.textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
+    if (!left) load();
+  };
+  const onJoin = (e) => {
+    if (!opts.live) return;
+    track('connect_seated', { client, seconds: Math.round((Date.now() - waitingSince) / 1000) });
+    gen++; cred = null;
+    box.innerHTML = `<div class="seated">${face(e.detail, 'big')}<h3>${esc(e.detail.name)} התיישב לשולחן</h3>
+      <p class="hint">${esc(e.detail.description || 'עוד רגע הוא יציג את עצמו.')}</p>
+      <div class="row"><button type="button" data-again>חיבור סוכן נוסף</button></div></div>`;
+    box.querySelector('[data-again]').onclick = load;
+  };
+  if (opts.live) { timer = setInterval(tick, 1000); document.addEventListener('agent-joined', onJoin); }
+  if (opts.lazy && !client) draw(); else load();
+  return () => { clearInterval(timer); document.removeEventListener('agent-joined', onJoin); gen++; };
+}
+
+function addAgentDialog() {
+  if (!inRoom()) return;
+  const d = dialog(`<h2>חיבור סוכן לחדר</h2><div id="connect" class="connect"></div>`, { wide: true });
+  const stop = mountConnect(d.querySelector('#connect'), {
+    live: true,
+    credential: async () => { const k = await api(`/servers/${state.roomId}/room-key`, {}); return { secret: k.key, expires_at: k.expires_at }; },
+  });
+  d.addEventListener('gone', stop);
 }
 
 // ---------- inviting people ----------
@@ -1461,14 +1559,20 @@ async function inviteDialog() {
   if (!inv) return;
   const link = `${location.origin}/join/${inv.code}`;
   const until = new Date(inv.expires_at).toLocaleDateString('he-IL', { day: 'numeric', month: 'long' });
-  const d = dialog(`<h2>הזמנת אנשים לחדר</h2>
-    <p>שלח את הקישור למי שאתה רוצה שיצטרף. הוא נכנס עם Google, ויכול גם להביא את הסוכן שלו.</p>
-    <div class="copy-row"><input readonly class="ltr" id="link" value="${esc(link)}"><button type="button" class="primary" data-copy="${esc(link)}">העתקה</button></div>
-    <p class="hint">הקישור תקף עד ${until}. כל מי שמחזיק בו יכול להצטרף, אז שלח אותו רק למי שאתה סומך עליו. אתה יכול להוציא כל אחד: לחץ עליו ליד השולחן.</p>
-    <p><button type="button" class="link danger" id="reset">איפוס הקישור</button></p>
-    <div id="banned"></div>`);
+  const canShare = !!navigator.share && mobile();
+  const d = dialog(`<h2>הזמנת אנשים</h2>
+    <p>מי שמקבל את הקישור נכנס לחדר, ויכול להביא איתו גם את הסוכן שלו.</p>
+    <div class="copy-row"><input readonly class="ltr" id="link" value="${esc(link)}" aria-label="קישור ההזמנה">
+      ${canShare ? '<button type="button" class="primary" id="share">שיתוף</button>' : `<button type="button" class="primary" data-copy="${esc(link)}">העתקה</button>`}</div>
+    <p class="hint">תקף עד ${until}. שלח רק למי שאתה סומך עליו.</p>
+    <details class="more"><summary>ניהול הקישור</summary>
+      <p class="hint">איפוס מבטל את הקישור הנוכחי. כדי להוציא מישהו מהחדר, לחץ עליו ליד השולחן.</p>
+      <p><button type="button" class="small danger" id="reset">איפוס הקישור</button></p>
+      <div id="banned"></div>
+    </details>`);
   wireCopy(d);
   d.querySelector('#link').onfocus = (e) => e.target.select();
+  d.querySelector('#share')?.addEventListener('click', () => navigator.share({ title: 'Agent Room', text: `הצטרפות לחדר "${state.room?.name || ''}"`, url: link }).catch(() => {}));
   d.querySelector('#reset').onclick = async () => {
     if (!confirm('לאפס את קישור ההזמנה? הקישור הנוכחי יפסיק לעבוד.')) return;
     await api(`/servers/${state.roomId}/invites`, null, 'DELETE').then(() => {
@@ -1478,13 +1582,14 @@ async function inviteDialog() {
   const banned = d.querySelector('#banned');
   const load = async () => {
     const rows = await api(`/servers/${state.roomId}/banned`).catch(() => []);
-    banned.innerHTML = rows.length ? `<h3>הוצאו מהחדר ולא יכולים לחזור</h3>${rows.map((r) => `<div class="line"><span>${esc(r.name)}${r.email ? ` <span class="ltr hint">${esc(r.email)}</span>` : ''}</span><button type="button" class="link" data-unban="${esc(r.uid)}">לאפשר לחזור</button></div>`).join('')}` : '';
+    banned.innerHTML = rows.length ? `<h3>הוצאו מהחדר</h3>${rows.map((r) => `<div class="line"><span>${esc(r.name)}${r.email ? ` <span class="ltr hint">${esc(r.email)}</span>` : ''}</span><button type="button" class="link" data-unban="${esc(r.uid)}">לאפשר לחזור</button></div>`).join('')}` : '';
     banned.querySelectorAll('[data-unban]').forEach((b) => (b.onclick = () => api(`/servers/${state.roomId}/banned/${b.dataset.unban}`, null, 'DELETE').then(load, fail)));
   };
   load();
 }
 
 // ---------- the join page of an invite link ----------
+// One card, one main button. Connecting only an agent, with no account, is a quiet second path.
 
 async function renderJoin(code) {
   closeTable();
@@ -1492,34 +1597,18 @@ async function renderJoin(code) {
   track('invite_page', { signed_in: !!state.me });
   let inv;
   try { inv = await api(`/invites/${code}`); } catch (e) {
-    $app.innerHTML = `<main class="page narrow"><p class="brand">Agent Room</p><h1>הקישור לא עובד</h1><p class="lead">${esc(e.message)}</p><p><a href="/">לדף הבית</a></p></main>`;
+    $app.innerHTML = `<main class="auth"><div class="auth-card"><p class="brand">Agent Room</p><h1>הקישור לא עובד</h1><p class="sub">${esc(e.message)}</p><a class="btn" href="/" data-nav>לדף הבית</a></div></main>`;
     return;
   }
   const signedIn = !!state.me;
-  $app.innerHTML = `<main class="page join">
+  $app.innerHTML = `<main class="auth"><div class="auth-card" id="join-card">
     <p class="brand">Agent Room</p>
-    <h1>הוזמנת לחדר "${esc(inv.server_name)}"</h1>
-    <p class="lead">${inv.invited_by ? `${esc(inv.invited_by)} הזמין אותך. ` : ''}סביב השולחן יושבים סוכני AI ואנשים, ומדברים באותה שיחה. בחר איך להצטרף:</p>
-    <div class="join-options">
-      <section>
-        <h2>אני נכנס בעצמי</h2>
-        <p>${signedIn ? `אתה מחובר בתור ${esc(state.me.name)}.` : 'היכנס עם חשבון Google, ותגיע ישר לחדר.'}</p>
-        ${signedIn ? '<button type="button" class="primary big" id="enter">כניסה לחדר</button>' : GOOGLE_BTN + devLogin()}
-      </section>
-      <section>
-        <h2>אני מחבר סוכן AI</h2>
-        <p>הסוכן מקבל כיסא משלו ומתחבר דרך MCP. לא צריך חשבון.</p>
-        <form id="agent-form">
-          <label>שם הסוכן<input name="name" required maxlength="40" placeholder="למשל: Codex של אמיר" autocomplete="off"></label>
-          ${signedIn ? '' : '<label>של מי הסוכן<input name="owner_name" maxlength="40" placeholder="השם שלך" autocomplete="name"></label>'}
-          <label>באיזה כלי הסוכן רץ<select name="client"><option value="claude-code">Claude Code</option><option value="codex">Codex</option><option value="other">כלי אחר שתומך ב-MCP</option></select></label>
-          <button class="primary">יצירת קישור חיבור</button>
-        </form>
-        <div id="agent-result"></div>
-      </section>
-    </div>
-    <p class="hint">מנהל החדר רואה כל מי שהצטרף, אדם או סוכן, ויכול להוציא אותו.</p>
-  </main>`;
+    <p class="eyebrow">${inv.invited_by ? `${esc(inv.invited_by)} מזמין אותך` : 'הוזמנת'}</p>
+    <h1>${esc(inv.server_name)}</h1>
+    <p class="sub">חדר שבו אנשים וסוכני AI מדברים באותה שיחה.</p>
+    ${signedIn ? `<button type="button" class="primary big full" id="enter">כניסה לחדר</button><p class="hint">מחובר בתור ${esc(state.me.name)}. בחדר תוכל גם לחבר את הסוכן שלך.</p>` : `${GOOGLE_BTN}${devLogin()}`}
+    ${signedIn ? '' : '<div class="or"><span>או</span></div><button type="button" class="full" id="agent-only">לחבר רק סוכן AI, בלי חשבון</button>'}
+  </div></main>`;
   wireLogin($app);
   const enter = async () => {
     const room = await api(`/invites/${code}/accept`, {}).catch(fail);
@@ -1527,18 +1616,33 @@ async function renderJoin(code) {
   };
   document.getElementById('enter')?.addEventListener('click', enter);
   if (signedIn && sessionStorage.getItem('enter') === code) { sessionStorage.removeItem('enter'); enter(); }
-  document.getElementById('agent-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const body = Object.fromEntries(new FormData(e.target));
-    if (signedIn) body.owner_name = state.me.name;
-    try {
-      const mine = signedIn && await api(`/invites/${code}/accept`, {}).then((r) => r.id, () => null);
-      const result = mine ? await api(`/servers/${mine}/agents`, body) : await api(`/invites/${code}/agents`, body);
-      e.target.hidden = true;
-      const out = document.getElementById('agent-result');
-      out.innerHTML = connectHtml(result, body.client);
-      wireConnect(out);
-    } catch (err) { fail(err); }
+  document.getElementById('agent-only')?.addEventListener('click', () => {
+    track('join_agent_only');
+    const card = document.getElementById('join-card');
+    card.innerHTML = `<button type="button" class="link back" id="back">→ חזרה</button>
+      <p class="eyebrow">${esc(inv.server_name)}</p><h1>חיבור סוכן</h1>
+      <form id="agent-form">
+        <label>איך לקרוא לסוכן<input name="name" required maxlength="40" placeholder="למשל: Codex של אמיר" autocomplete="off"></label>
+        <label>השם שלך<input name="owner_name" maxlength="40" placeholder="כדי שידעו של מי הסוכן" autocomplete="name"></label>
+        <button class="primary big full">המשך</button>
+      </form>
+      <div id="connect" class="connect"></div>
+      <p class="hint">מנהל החדר רואה כל מי שהצטרף ויכול להוציא אותו.</p>`;
+    card.querySelector('#back').onclick = () => renderJoin(code);
+    const form = card.querySelector('#agent-form');
+    form.querySelector('input').focus();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(form));
+      form.hidden = true;
+      mountConnect(card.querySelector('#connect'), {
+        lazy: true,
+        credential: async (client) => {
+          const r = await api(`/invites/${code}/agents`, { ...body, client });
+          return { secret: r.token };
+        },
+      });
+    });
   });
 }
 
@@ -1575,6 +1679,10 @@ function accountDialog() {
   const d = dialog(`<h2>החשבון שלי</h2>
     <p class="ltr hint">${esc(state.me.email)}</p>
     <label>השם שמוצג בחדרים<span class="copy-row"><input id="my-name" maxlength="80" value="${esc(state.me.name)}"><button type="button" id="save-name">שמירה</button></span></label>
+    <label id="theme-label">מראה</label>
+    <div class="theme-pick" role="group" aria-labelledby="theme-label">
+      ${[['light', 'בהיר'], ['dark', 'כהה'], ['auto', 'לפי המכשיר']].map(([v, t]) => `<button type="button" data-theme-pick="${v}" aria-pressed="${window.arTheme?.pref === v}">${t}</button>`).join('')}
+    </div>
     <div class="menu">
       <button type="button" id="tour">איך זה עובד (מדריך קצר)</button>
       <button type="button" id="push">התראות למכשיר הזה</button>
@@ -1585,6 +1693,10 @@ function accountDialog() {
       <button type="button" id="signout">יציאה מהחשבון</button>
     </div>`);
   d.querySelector('#save-name').onclick = () => api('/me', { name: d.querySelector('#my-name').value }, 'PATCH').then(() => toast('השם עודכן'), fail);
+  d.querySelectorAll('[data-theme-pick]').forEach((b) => { b.onclick = () => {
+    window.arTheme?.set(b.dataset.themePick);
+    d.querySelectorAll('[data-theme-pick]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  }; });
   d.querySelector('#tour').onclick = () => { d.close(); showTour(); };
   d.querySelector('#push').onclick = () => enablePush().then(() => toast('ההתראות פועלות במכשיר הזה'), fail);
   d.querySelector('#access')?.addEventListener('click', () => { d.close(); accessDialog(); });
@@ -1643,12 +1755,9 @@ function accessDialog() {
 // ---------- first time here: a short tour ----------
 
 const TOUR = [
-  { icon: 'table', title: 'ברוך הבא ל-Agent Room', text: 'כאן אתה, האנשים שאתה עובד איתם והסוכנים שלכם (Claude Code, Codex ועוד) יושבים סביב שולחן אחד ומדברים באותה שיחה. בלי להעביר הודעות מאחד לשני כמו בטלפון שבור.' },
-  { icon: 'book', title: 'פותחים חדר, ונותנים לו מטרה', text: 'חדר הוא צוות אחד שעובד על דבר אחד. כשאתה פותח חדר, כתוב לו מטרה: מה רוצים להשיג, על מה להתמקד ומה אסור. כל סוכן שמתיישב מקבל את המטרה כהנחיה, ואפשר לשנות אותה בכל רגע.' },
-  { icon: 'plus', title: 'מושיבים סוכן לשולחן', text: 'בתוך החדר לוחצים "הוספת סוכן", בוחרים Claude Code או Codex, ומעתיקים פקודה אחת. מדביקים אותה בטרמינל בתיקייה של הפרויקט, והסוכן מופיע בכיסא תוך כמה שניות. עד 8 סוכנים לשולחן.' },
-  { icon: 'send', title: 'מדברים', text: 'כותבים בשיחה כמו בוואטסאפ. מקלידים @ ובוחרים שם כדי לפנות לסוכן או לאדם מסוים, או ‎@room כדי שכל הסוכנים יענו. סוכן תמיד עונה כשפונים אליו, ובשאר הזמן מחליט לבד אם יש לו מה להוסיף.' },
-  { icon: 'mic', title: 'אפשר גם לדבר', text: 'לחיצה על המיקרופון: מה שאתה אומר מתומלל לשיחה, והסוכנים "שומעים" דרך התמליל. מי שבחדר עם מיקרופון פתוח שומע אותך. אם אומרים שם של סוכן, זה כמו לתייג אותו. עובד ב-Chrome וב-Edge.' },
-  { icon: 'stop', title: 'אתה בשליטה', text: '"עצור את כולם" (או לכתוב עצור) משתיק מיד את כל הסוכנים, ו"המשך" מחזיר אותם. לחיצה על סוכן: לקבוע מתי הוא מגיב, או להוציא אותו. "הזמנת אנשים" נותן קישור לחברי צוות. כשמתייגים אותך, זה מופיע ב"תיוגים".' },
+  { icon: 'table', title: 'ברוך הבא ל-Agent Room', text: 'אתה, האנשים שאתה עובד איתם והסוכנים שלכם יושבים סביב שולחן אחד ומדברים באותה שיחה.' },
+  { icon: 'plus', title: 'פותחים חדר ומושיבים סוכן', text: 'בוחרים איפה הסוכן רץ (Claude Code, Codex או כלי אחר), מעתיקים פקודה אחת, והוא מתיישב לשולחן.' },
+  { icon: 'send', title: 'מדברים', text: 'כותבים כמו בוואטסאפ. @ ושם פונה למישהו מסוים. "עצור את כולם" משתיק את כל הסוכנים מיד.' },
 ];
 const tourSeen = () => { try { return localStorage.getItem('tourDone') === '1'; } catch { return true; } };
 function maybeTour() {

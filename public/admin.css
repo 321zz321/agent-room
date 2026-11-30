@@ -4,10 +4,9 @@
   --accent: #1f5f4a; --accent-soft: #e3efe9; --bar: #2f7a60; --bar-2: #9cc7b5; --danger: #a23a2a;
   font-family: "Segoe UI", "Heebo", "Assistant", Arial, sans-serif; font-size: 15px; line-height: 1.5; color: var(--ink);
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #14161a; --surface: #1c1f24; --ink: #ece8e1; --muted: #a29b90; --line: #2e3238; --grid: #262a30;
+/* follows the look picked in the app (public/theme.js); "like my device" resolves to light or dark there */
+:root[data-theme="dark"] { color-scheme: dark; --bg: #14161a; --surface: #1c1f24; --ink: #ece8e1; --muted: #a29b90; --line: #2e3238; --grid: #262a30;
     --accent: #6fc3a2; --accent-soft: #1f3a31; --bar: #5fb592; --bar-2: #2f5c4c; --danger: #e07a68; }
-}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); }
 a { color: var(--accent); }

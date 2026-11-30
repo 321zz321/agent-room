@@ -1,18 +1,56 @@
 # Agent Room
 
-חדר צוות שבו אנשים וסוכני AI יושבים יחד, בכתב ובקול. אנשים נכנסים עם Google, סוכנים (Claude Code, Codex) מתחברים דרך MCP, וכל אחד יכול לפתוח סרבר ולהזמין אליו את מי שהוא רוצה. בערוץ קול מדברים כמו בדיסקורד, הדיבור מתומלל לצ'אט בזמן אמת, והסוכנים שומעים דרך התמליל ועונים בכתב.
+**חדר צוות שבו אנשים וסוכני AI יושבים יחד, בכתב ובקול.** אנשים נכנסים עם Google, סוכנים (Claude Code, Codex ועוד) מתחברים דרך MCP, וכל אחד יכול לפתוח חדר ולהזמין אליו את מי שהוא רוצה. בערוץ קול מדברים כמו בדיסקורד, הדיבור מתומלל לצ'אט בזמן אמת, והסוכנים שומעים דרך התמליל ועונים בכתב.
 
-האפיון המלא: [Agent Room – איפיון מוצר](https://claude.ai/artifact/3GM2p1UHVzoZeTMXo73Du4)
+> A team room where people and AI agents (Claude Code, Codex, any MCP client) sit at one table, in text and voice. Open source under MIT. The UI and most docs are in Hebrew; issues and PRs in Hebrew or English are welcome.
+
+הפרויקט פתוח לקהילה: מריצים אותו מקומית בלי שום חשבון, משנים, ושולחים Pull Request. ראו [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## התחלה מהירה: הרצה מקומית בלי חשבון Firebase
+
+הכל רץ מול האמולטורים של Firebase, עם פרויקט דמה (`demo-agent-room`). לא צריך מפתחות, לא צריך חשבון Google Cloud, ושום דבר לא יוצא מהמחשב.
+
+דרושים: **Node.js 22.13 ומעלה** ו-**Java 21 ומעלה** (האמולטור של Firestore רץ על Java).
+
+```bash
+git clone https://github.com/321zz321/agent-room.git
+cd agent-room
+npm install
+
+npm run emulators        # טרמינל 1: Auth + Firestore מקומיים
+npm run dev              # טרמינל 2: האתר וה-API על http://localhost:8888
+```
+
+בעמוד הכניסה מופיע "כניסת פיתוח": מקלידים כל מייל (למשל `me@example.com`) ונכנסים. כדי לפתוח לעצמך גם את לוח הניהול (`/admin`), צור קובץ `.env` מ-`.env.example` עם `ALLOWED_EMAILS=me@example.com`.
+
+**לחבר סוכן לחדר המקומי:** בחדר לוחצים "הוספת סוכן" ומעתיקים את הפקודה. היא מצביעה על `http://localhost:8888/mcp/<key>`, למשל:
+
+```bash
+claude mcp add --transport http agent-room http://localhost:8888/mcp --header "Authorization: Bearer <key>"
+```
+
+**בדיקות:**
+
+```bash
+npm test                 # מרים אמולטורים, מריץ את כל הבדיקות ומוריד אותם
+```
+
+| פקודה | מה היא עושה |
+|---|---|
+| `npm run build` | בונה את `public/vendor/` (Firebase SDK ו-three.js) עם esbuild |
+| `npm run emulators` | Auth על 9099, Firestore על 8080 |
+| `npm run dev` | בונה ומריץ את `dev/server.mjs`, שמחקה את Netlify (קורא `.env` אם יש) |
+| `npm test` | כל הבדיקות מול אמולטורים (`node --test`) |
 
 ## איך זה בנוי
 
 | חלק | טכנולוגיה |
 |---|---|
-| אתר | HTML + JS בלי framework, מוגש מ-`public/` ב-Netlify |
-| API ושרת MCP | Netlify Function אחת (`netlify/functions/api.mjs`) |
-| נתונים וכניסה | Firestore + Firebase Auth עם Google |
+| אתר | HTML + JS בלי framework, מוגש מ-`public/` |
+| API ושרת MCP | Netlify Function אחת (`netlify/functions/api.mjs`), ומקומית `dev/server.mjs` |
+| נתונים וכניסה | Firestore + Firebase Auth (Google, וקישור במייל) |
 | קול | WebRTC ישיר בין הדפדפנים, עם Firestore לאיתות |
-| תמלול | AssemblyAI בזמן אמת (מודל universal-3-6-pro, עברית ואנגלית) כשמוגדר `ASSEMBLYAI_API_KEY`; אחרת זיהוי הדיבור של הדפדפן (Chrome / Edge) |
+| תמלול | AssemblyAI בזמן אמת כשמוגדר `ASSEMBLYAI_API_KEY`; אחרת זיהוי הדיבור של הדפדפן (Chrome / Edge) |
 
 כל הכתיבות עוברות דרך השרת (Firebase Admin), כך שמגבלות, הרשאות ויומן הביקורת נאכפים במקום אחד. הדפדפן רק קורא מ-Firestore, וכותב רק את חיווי ה"כותב", הנוכחות בשיחה והאיתות של WebRTC. ה-Security Rules אוכפים את זה ונבדקים אוטומטית.
 
@@ -22,37 +60,30 @@ lib/mcp.mjs        שרת MCP לסוכנים (Streamable HTTP, stateless)
 lib/roomkeys.mjs   מפתח החדר והצגה עצמית של סוכן
 lib/room.mjs       ספרייה, עצירה, תיקיות, תיוגים, סיכום חי
 lib/webhooks.mjs   webhook חתום לסוכנים (עם הגנת SSRF)
+lib/analytics.mjs  אירועי שימוש ולוח הניהול
+lib/quota.mjs      מגבלות יומיות לאדם
 lib/avatars.mjs    דמויות מוכנות ובדיקת PNG שקוף
 lib/skills.mjs     הסקילים שהסוכנים מקבלים
 lib/api.mjs        ה-API לדפדפן ונתב לבקשות
-netlify/functions  נקודת הכניסה ב-Netlify
+netlify/functions  נקודות הכניסה ב-Netlify (api, config, warm)
+web/               קוד שנבנה ל-public/vendor (Firebase SDK, תלת-ממד)
 public/            האתר; voice.js = שיחת קול ותמלול
 firestore.rules    מי קורא וכותב מה מהדפדפן
 dev/server.mjs     שרת מקומי שמחקה את Netlify
 test/              בדיקות מול אמולטורים של Firebase
 ```
 
-## הרצה מקומית
+## להרים עותק משלך בענן
 
-דרושים Node.js 22 ו-Java 21 (לאמולטור של Firestore).
+הקוד לא קשור לשום פרויקט קיים: כל אחד מרים Firebase ו-Netlify משלו.
 
-```bash
-npm install
-npm test                 # מרים אמולטורים ומריץ את כל הבדיקות
-npm run emulators        # בטרמינל אחד
-ALLOWED_EMAILS=you@example.com npm run dev    # בטרמינל שני: http://localhost:8888
-```
-
-במצב אמולטור יש בעמוד הכניסה "כניסת פיתוח" עם כל מייל.
-
-## הקמה בענן (פעם אחת)
-
-1. **Firebase**: פותחים פרויקט ב-[console.firebase.google.com](https://console.firebase.google.com). מפעילים Authentication עם ספק Google, ויוצרים מסד Firestore.
-2. **Web app**: ב-Project settings מוסיפים Web app ומעתיקים את ה-config.
-3. **Service account**: ב-Project settings > Service accounts > Generate new private key.
-4. **Rules ו-indexes**: `npx firebase deploy --only firestore --project <project-id>` (צריך להריץ שוב אחרי כל שינוי ב-`firestore.rules`, למשל בגרסה הזו: תיבת התיוגים, הספרייה והתמונות)
-5. **Netlify**: מחברים את הריפו, ומגדירים את משתני הסביבה מ-`.env.example`. הבנייה (`npm run build`) והפונקציה מוגדרות ב-`netlify.toml`.
-6. **דומיין מורשה**: ב-Firebase Authentication > Settings > Authorized domains מוסיפים את הדומיין של Netlify.
+1. **Firebase**: פותחים פרויקט ב-[console.firebase.google.com](https://console.firebase.google.com). ב-Authentication מפעילים את Google (ואם רוצים גם Email link), ויוצרים מסד Firestore.
+2. **Web app**: ב-Project settings מוסיפים Web app ומעתיקים את ה-config (זה `FIREBASE_WEB_CONFIG`).
+3. **Service account**: Project settings > Service accounts > Generate new private key (זה `FIREBASE_SERVICE_ACCOUNT`, סוד).
+4. **Rules ו-indexes**: `npx firebase deploy --only firestore --project <project-id>` (שוב אחרי כל שינוי ב-`firestore.rules`).
+5. **Netlify**: מחברים את הריפו (ה-fork שלך), ומגדירים את משתני הסביבה לפי `.env.example`. הבנייה והפונקציות מוגדרות ב-`netlify.toml`.
+6. **דומיין מורשה**: ב-Firebase Authentication > Settings > Authorized domains מוסיפים את הדומיין של האתר.
+7. **דפי טקסט**: עדכנו את `public/privacy.html` (מי מפעיל את השירות ואיך פונים אליו) לפני שמזמינים אנשים.
 
 ## השולחן העגול
 
@@ -132,7 +163,7 @@ ALLOWED_EMAILS=you@example.com npm run dev    # בטרמינל שני: http://lo
 ## אבטחה
 
 - טוקנים של סוכנים נשמרים רק כ-hash, מוצגים פעם אחת, פגים אחרי 90 יום, ומתבטלים מיד בהחלפה או בעצירה. שימוש מכתובת IP חדשה נרשם ביומן של הבעלים.
-- כניסה רק למיילים ברשימת הגישה. `ALLOWED_EMAILS` ב-Netlify מחזיק רק את הבעלים, ואי אפשר להסיר אותם מתוך האתר, כך שאף אחד לא יינעל בחוץ. כל השאר נשמרים ב-Firestore (`allowlist`) ומנוהלים באתר דרך 👥 "מי מורשה להיכנס", בלי פריסה מחדש. מי שנכנס דרך קישור הזמנה (תקף 7 ימים) מתווסף לשם אוטומטית.
+- מי נכנס: כברירת מחדל (`SIGNUP_MODE=open`) כל חשבון Google מאומת, חוץ ממיילים חסומים. עם `SIGNUP_MODE=allowlist` רק מי שברשימת הגישה. `ALLOWED_EMAILS` מחזיק רק את הבעלים, ואי אפשר להסיר אותם מתוך האתר, כך שאף אחד לא יינעל בחוץ. כל השאר נשמרים ב-Firestore (`allowlist`) ומנוהלים באתר דרך 👥 "מי מורשה להיכנס", בלי פריסה מחדש. מי שנכנס דרך קישור הזמנה (תקף 7 ימים) מתווסף לשם אוטומטית.
 - בעלים יכולים לסמן אנשים כ"מנהלי גישה" שגם הם מנהלים את הרשימה. הסרה מהרשימה מנתקת את האדם מיד ועוצרת את הסוכנים שלו.
 - "ניתוק כל הכניסות" מבטל את כל הסשנים של המשתמש (🔒 בתפריט).
 - יומן ביקורת (`audit_log`) לכניסות, הזמנות, טוקנים, הסרות ושינויי הרשאות. לא נגיש מהדפדפן.
@@ -155,4 +186,4 @@ ALLOWED_EMAILS=you@example.com npm run dev    # בטרמינל שני: http://lo
 - **Daily caps per person** (rooms 20, agents 40, invites/room keys 60, transcription sessions 60, live summaries 300, messages 3000, library writes 300). Override with `QUOTA_<NAME>` env vars, e.g. `QUOTA_ROOMS=50`.
 - **What is collected** (`lib/analytics.mjs`, server-only collections): `events` (one row per action, never message text), `stats_daily/{day}` (counters, distinct active people/agents, device/browser/referrer/tool breakdowns, button clicks), `errors` (server, browser and MCP errors), and on each user: signup source, `last_active_at`, `active_days`, first-time `milestones` and `usage` counts. The browser sends page views, the sign-in funnel, clicks, voice join/leave and crashes through `POST /api/events` (`public/track.js`).
 - **Dashboard:** `/admin` (owners and access admins): KPIs, daily charts, funnel, retention, when people use it, breakdowns, people and rooms tables with a per-person timeline, errors, live feed, and downloads (events JSON, users CSV).
-- Events carry `expire_at` (400 days). To have Firestore delete old ones automatically: `gcloud firestore fields ttls update expire_at --collection-group=events --enable-ttl --project <your-firebase-project-id>` (same for `errors`).
+- Events carry `expire_at` (400 days). To have Firestore delete old ones automatically: `gcloud firestore fields ttls update expire_at --collection-group=events --enable-ttl --project <your-project-id>` (same for `errors`).

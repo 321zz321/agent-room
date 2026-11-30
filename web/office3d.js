@@ -2,9 +2,17 @@
 // Bundled with three.js into public/vendor/office3d.js (npm run build) and loaded by app.js
 // only when the browser has WebGL; otherwise the flat round table stays.
 //
+// Motion: everyone at the table is alive. They breathe and blink, turn their heads to whoever is
+// talking, lean in and gesture while they speak, tap at the table while they type; an agent's
+// visor glows and flickers with its voice. A light in the middle of the table turns to the
+// speaker, each seat's edge of the table lights up in its owner's colour, and a message travels
+// across the table as a comet of light that lands with a ripple. The camera glides in on open.
+//
 // Performance, so it also runs on a weak laptop:
-// - a frame is drawn only when something changes (orbiting, a message line, someone typing);
-// - static furniture is merged into one mesh per material (a few dozen draw calls);
+// - frames are capped (60/30 a second on strong/weak machines, lower when the room is quiet),
+//   and nothing is drawn while the tab is hidden or the stage is off screen;
+// - with prefers-reduced-motion, nothing moves and a frame is drawn only when something changes;
+// - static furniture is merged into one mesh per material, and each figure into a few parts;
 // - shadows are drawn once per seating change, and weak machines skip the shadow map and keep
 //   only the soft contact shadows painted under the table and chairs;
 // - the pixel ratio starts low on weak machines and steps down by itself if frames are slow.
@@ -38,10 +46,12 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.className = 'office-canvas';
   host.append(renderer.domElement);
+  // A soft vignette over the picture, under the labels: draws the eye to the table, costs nothing.
+  const vignette = document.createElement('div'); vignette.className = 'office-vignette'; host.append(vignette);
   const labels = new CSS2DRenderer();
   labels.domElement.className = 'office-labels';
   host.append(labels.domElement);
@@ -50,9 +60,14 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   const invalidate = () => { dirty = true; };
 
   const scene = new THREE.Scene();
-  const BG = new THREE.Color('#e9e3d6'), BG_PAUSED = new THREE.Color('#ead6cf');
-  scene.background = BG.clone();
-  scene.fog = new THREE.Fog(BG.clone(), 17, 32);
+  // Two looks: daytime for the light theme, evening (dim daylight, the ring lamp carries the room) for dark.
+  const LOOKS = {
+    day: { bg: new THREE.Color('#e6dfd1'), bgPaused: new THREE.Color('#ead6cf'), hemi: 0.5, rim: 0.9, sun: 2.1, sunColor: '#fff0da', lamp: 14, env: 1, exposure: 1.0, room: '#ffffff', sky: '#ffffff', shaft: 0.32 },
+    evening: { bg: new THREE.Color('#1b1a16'), bgPaused: new THREE.Color('#2a1b17'), hemi: 0.12, rim: 0.35, sun: 0.35, sunColor: '#b8c6dc', lamp: 22, env: 0.2, exposure: 0.85, room: '#6f6a62', sky: '#2c3850', shaft: 0 },
+  };
+  let look = LOOKS.day;
+  scene.background = look.bg.clone();
+  scene.fog = new THREE.Fog(look.bg.clone(), 15, 30);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
   pmrem.dispose();
@@ -101,8 +116,46 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
       g.fillStyle = 'rgba(70,45,20,.3)'; g.fillRect(0, r * ph, w, 2);
     }
   }, [4, 4]);
-  const tableTex = canvasTex(1024, 1024, (g, w, h) => {
-    for (let i = 0; i < 7; i++) grain(g, 0, (h / 7) * i, w, h / 7 + 1, ['#7a4e2d', '#7f5331', '#764b2a'][i % 3], '#2e1a0b', 40);
+  // Walnut for the table top, drawn per pixel from smooth noise: long, wavy grain with darker
+  // growth lines, fine streaks and broad changes of tone, book-matched down the middle.
+  const tableTex = canvasTex(weak ? 512 : 1024, weak ? 512 : 1024, (g, w, h) => {
+    const N = 256, lat = new Float32Array(N * N);
+    for (let i = 0; i < lat.length; i++) lat[i] = rnd();
+    const sm = (t) => t * t * (3 - 2 * t);
+    const noise = (x, y) => {
+      const xi = Math.floor(x), yi = Math.floor(y), fx = sm(x - xi), fy = sm(y - yi);
+      const x0 = xi & 255, y0 = yi & 255, x1 = (x0 + 1) & 255, y1 = (y0 + 1) & 255;
+      const a = lat[y0 * N + x0], b = lat[y0 * N + x1], c = lat[y1 * N + x0], d = lat[y1 * N + x1];
+      return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+    };
+    const fbm = (x, y) => noise(x, y) * 0.55 + noise(x * 2.1, y * 2.1) * 0.3 + noise(x * 4.3, y * 4.3) * 0.15;
+    const img = g.createImageData(w, h), d = img.data, s = 1024 / w;
+    const light = [146, 98, 60], dark = [58, 33, 17];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const X = Math.abs(x * s - 512), Y = y * s; // mirrored: two matched boards
+        const v = Y * 0.019 + fbm(X * 0.0022, Y * 0.0035) * 4.2;
+        const line = Math.pow(0.5 + 0.5 * Math.sin(v * Math.PI * 2), 10);
+        const streak = noise(X * 0.03, Y * 0.5) * 0.16;
+        const tone = fbm(X * 0.0012 + 7, Y * 0.0025) * 0.42;
+        const k = Math.min(1, line * 0.2 + streak + tone + 0.14);
+        const i = (y * w + x) * 4;
+        d[i] = light[0] + (dark[0] - light[0]) * k; d[i + 1] = light[1] + (dark[1] - light[1]) * k; d[i + 2] = light[2] + (dark[2] - light[2]) * k; d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    g.fillStyle = 'rgba(30,15,5,.3)'; g.fillRect(w / 2 - 0.5, 0, 1, h); // the seam between the boards
+  });
+  // Soft round light, for glows, sparks and dust; and a thin ring, for ripples.
+  const glowTex = canvasTex(128, 128, (g, w, h) => {
+    const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.22, 'rgba(255,255,255,.55)'); gr.addColorStop(0.55, 'rgba(255,255,255,.12)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  });
+  const ringTex = canvasTex(128, 128, (g, w, h) => {
+    const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.62, 'rgba(255,255,255,0)'); gr.addColorStop(0.8, 'rgba(255,255,255,.9)'); gr.addColorStop(0.9, 'rgba(255,255,255,.25)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
   });
   const rugTex = canvasTex(1024, 1024, (g, w, h) => {
     g.fillStyle = '#ddd3c1'; g.fillRect(0, 0, w, h);
@@ -149,15 +202,24 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   });
 
   // ---------- materials ----------
-  const std = (o) => new THREE.MeshStandardMaterial(o);
+  const std = (o) => new THREE.MeshStandardMaterial({ envMapIntensity: look.env, ...o });
+  // Lacquered surfaces get a clear coat on strong machines; weak ones get the plain material.
+  const lacquer = (o, coat = 0.7, coatRough = 0.2) => (weak ? std(o) : new THREE.MeshPhysicalMaterial({ envMapIntensity: look.env, ...o, clearcoat: coat, clearcoatRoughness: coatRough }));
+  const additive = (o) => ({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, fog: false, ...o });
+  // Additive light vanishes on the pale room, so things that must be seen there are blended normally.
+  const tinted = (o) => ({ ...additive(o), blending: THREE.NormalBlending });
   const M = {
     floor: std({ map: floorTex, roughness: 0.62 }),
     wall: std({ map: wallTex, roughness: 0.95 }),
     panel: std({ map: panelTex, roughness: 0.7 }),
     trim: std({ color: '#e2dacb', roughness: 0.8 }),
     rail: std({ color: '#2c4a3e', roughness: 0.5 }),
-    table: std({ map: tableTex, roughness: 0.32, metalness: 0.05 }),
+    table: lacquer({ map: tableTex, roughness: 0.5 }, 0.45, 0.12),
+    tableEdge: lacquer({ color: '#3b2312', roughness: 0.4 }, 0.6, 0.14),
     wood: std({ color: '#5b371d', roughness: 0.45 }),
+    leather: std({ color: '#2b2824', roughness: 0.48 }),
+    leatherEmpty: std({ color: '#4a453e', roughness: 0.55 }),
+    chrome: std({ color: '#d9dce0', metalness: 1, roughness: 0.16 }),
     oak: std({ color: '#a77b4f', roughness: 0.55 }),
     metal: std({ color: '#2a2a2a', metalness: 0.85, roughness: 0.3 }),
     alu: std({ color: '#c9ccd1', metalness: 0.9, roughness: 0.28 }),
@@ -382,7 +444,10 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   const clockTimer = setInterval(tick, 30_000);
 
   // ---------- light ----------
-  scene.add(new THREE.HemisphereLight('#fff8ec', '#b9a688', 0.6));
+  const hemi = new THREE.HemisphereLight('#fff8ec', '#b9a688', 0.5);
+  scene.add(hemi);
+  // A cool light from behind the table rims the figures, so they stand off the room.
+  const rim = new THREE.DirectionalLight('#d6e4ff', 0.9); rim.position.set(-6, 5, -4); scene.add(rim);
   const sun = new THREE.DirectionalLight('#fff0da', 2.1);
   sun.position.set(3, 7.5, -9);
   sun.castShadow = renderer.shadowMap.enabled;
@@ -390,22 +455,37 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 30 });
   sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
   scene.add(sun);
-  const lamp = new THREE.PointLight('#ffd9a0', 6, 7, 1.6); lamp.position.set(0, 2.35, 0); scene.add(lamp);
+  // Over the table: a thin ring of light on three wires (it lights the table without hiding anyone),
+  // and a soft spot that pools warm light on the table top.
+  const lamp = new THREE.SpotLight('#ffdcaa', 14, 9, 0.95, 0.85, 1.4); lamp.position.set(0, 3.1, 0); lamp.target.position.set(0, 0.7, 0);
+  scene.add(lamp, lamp.target);
+  function applyLook() {
+    scene.background.copy(paused ? look.bgPaused : look.bg); scene.fog.color.copy(scene.background);
+    hemi.intensity = look.hemi; rim.intensity = look.rim; sun.intensity = look.sun; sun.color.set(look.sunColor);
+    lamp.intensity = look.lamp; lamp.color.set(paused ? '#ffb7a0' : '#ffdcaa');
+    renderer.toneMappingExposure = look.exposure;
+    scene.traverse((o) => { if (o.isMesh && o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = look.env; });
+    [M.floor, M.wall, M.rug, M.trim].forEach((m) => m.color.set(look.room));
+    M.glass.color.set(look.sky); M.shaft.opacity = look.shaft;
+    invalidate();
+  }
   const pendant = new THREE.Group();
   {
-    pendant.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.6, 6), M.joint, 0, 3.5, 0));
-    pendant.add(mesh(new THREE.CylinderGeometry(0.16, 0.62, 0.42, 40, 1, true), M.shade, 0, 2.55, 0));
-    pendant.add(mesh(new THREE.TorusGeometry(0.62, 0.012, 6, 40), M.brass, 0, 2.34, 0));
-    pendant.children[2].rotation.x = Math.PI / 2;
-    pendant.add(mesh(new THREE.SphereGeometry(0.1, 16, 12), new THREE.MeshBasicMaterial({ color: '#fff1d0' }), 0, 2.42, 0));
+    const ringLight = new THREE.MeshBasicMaterial({ color: '#fff3dc', toneMapped: false });
+    const housing = mesh(new THREE.TorusGeometry(0.8, 0.02, 10, 120), M.brass, 0, 3.12, 0); housing.rotation.x = Math.PI / 2; pendant.add(housing);
+    const tube = mesh(new THREE.TorusGeometry(0.8, 0.014, 8, 120), ringLight, 0, 3.1, 0); tube.rotation.x = Math.PI / 2; pendant.add(tube);
+    for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2 + 0.4; pendant.add(mesh(new THREE.CylinderGeometry(0.003, 0.003, 1.3, 4), M.alu, Math.sin(a) * 0.8, 3.77, Math.cos(a) * 0.8)); }
+    const halo = mesh(new THREE.RingGeometry(0.5, 1.1, 96), new THREE.MeshBasicMaterial(additive({ map: ringTex, color: '#ffd9a6', opacity: 0.45, side: THREE.DoubleSide })), 0, 3.09, 0);
+    halo.rotation.x = -Math.PI / 2; pendant.add(halo);
     scene.add(pendant);
   }
 
   // ---------- the table and the people around it (rebuilt when the seating changes) ----------
-  const people = new Map(); // id -> { fig, plate, bubble, pos, eyes, kind }
-  let tableGroup = null, seatsGroup = null, seatSig = '', seatR = 2.3;
+  const people = new Map(); // id -> the figure, its moving parts and its state
+  let tableGroup = null, seatsGroup = null, seatSig = '', seatR = 2.3, tableR = 1.75;
   const pickables = [];
   const allLabels = [];
+  let T = 0; // seconds since the office opened; every motion runs on it
   function label(html, cls) {
     // The renderer moves the outer element with a transform, so the styled (and animated) part is inside it.
     const d = document.createElement('div'), inner = document.createElement('div');
@@ -413,102 +493,207 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     const o = new CSS2DObject(d); o.userData.inner = inner; allLabels.push(o); return o;
   }
   function dropLabel(o) { if (!o) return; o.parent?.remove(o); o.element.remove(); const i = allLabels.indexOf(o); if (i >= 0) allLabels.splice(i, 1); }
-  function disposeTree(o) { o?.traverse((m) => { if (m.isMesh) m.geometry.dispose(); }); }
+  function disposeTree(o) {
+    o?.traverse((m) => {
+      if (m.isMesh || m.isSprite) { if (m.isMesh) m.geometry.dispose(); if (m.userData.ownMat) m.material.dispose(); }
+    });
+  }
+
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const UP = V(0, 1, 0);
+  // A rounded limb from a to b.
+  function limb(a, b, r, mat, cap = 4, rad = 12) {
+    const d = b.clone().sub(a), len = d.length();
+    const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, cap, rad), mat);
+    m.position.copy(a).add(b).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(UP, d.normalize());
+    return m;
+  }
+  const lathe = (pts, mat, segs = 32) => new THREE.Mesh(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), segs), mat);
+  // Two eyes as one mesh, so a blink is one scale.
+  function eyePair(geo, dx, mat) {
+    const a = geo.clone().translate(-dx, 0, 0), b = geo.clone().translate(dx, 0, 0);
+    const m = new THREE.Mesh(mergeGeometries([a, b]), mat); a.dispose(); b.dispose(); geo.dispose();
+    return m;
+  }
+  const glowSprite = (color, sx, sy, opacity = 0) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial(additive({ map: glowTex, color, opacity })));
+    s.scale.set(sx, sy, 1); s.userData.ownMat = true; return s;
+  };
 
   function chair(empty) {
-    const g = new THREE.Group(), f = empty ? M.fabricEmpty : M.fabric;
-    g.add(mesh(new RoundedBoxGeometry(0.56, 0.1, 0.52, 2, 0.04), f, 0, 0.48, 0));
-    const back = mesh(new RoundedBoxGeometry(0.54, 0.62, 0.08, 2, 0.04), f, 0, 0.86, 0.27); back.rotation.x = -0.12; g.add(back);
-    [-1, 1].forEach((s) => g.add(mesh(new THREE.BoxGeometry(0.04, 0.03, 0.34), M.alu, s * 0.29, 0.66, 0.02)));
-    [-1, 1].forEach((s) => g.add(mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 6), M.alu, s * 0.29, 0.58, 0.1)));
-    g.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.36, 10), M.alu, 0, 0.26, 0));
+    const g = new THREE.Group(), f = empty ? M.leatherEmpty : M.leather;
+    g.add(mesh(new RoundedBoxGeometry(0.56, 0.11, 0.52, 2, 0.05), f, 0, 0.48, 0));
+    const back = mesh(new RoundedBoxGeometry(0.54, 0.64, 0.09, 2, 0.045), f, 0, 0.88, 0.27); back.rotation.x = -0.12; g.add(back);
+    const shell = mesh(new RoundedBoxGeometry(0.5, 0.56, 0.02, 1, 0.01), M.frame, 0, 0.87, 0.322); shell.rotation.x = -0.12; g.add(shell);
+    [-1, 1].forEach((s) => {
+      g.add(mesh(new RoundedBoxGeometry(0.05, 0.035, 0.34, 1, 0.015), M.joint, s * 0.3, 0.665, 0.02));
+      g.add(limb(V(s * 0.3, 0.655, 0.13), V(s * 0.28, 0.5, 0.12), 0.012, M.chrome, 1, 6));
+    });
+    g.add(mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.36, 12, 1, true), M.chrome, 0, 0.26, 0));
+    g.add(mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.06, 14), M.joint, 0, 0.42, 0));
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
-      const leg = mesh(new THREE.BoxGeometry(0.05, 0.03, 0.3), M.alu, Math.sin(a) * 0.15, 0.07, Math.cos(a) * 0.15); leg.rotation.y = a; g.add(leg);
-      g.add(mesh(new THREE.SphereGeometry(0.035, 10, 6), M.joint, Math.sin(a) * 0.3, 0.035, Math.cos(a) * 0.3));
+      g.add(limb(V(0, 0.1, 0), V(Math.sin(a) * 0.29, 0.065, Math.cos(a) * 0.29), 0.018, M.chrome, 2, 8));
+      g.add(mesh(new THREE.SphereGeometry(0.032, 8, 6), M.joint, Math.sin(a) * 0.3, 0.035, Math.cos(a) * 0.3));
     }
     g.add(blob(0.42, 0, 0, 0.6));
     return g;
   }
 
+  // Shared skeleton: a figure is a seated lower body (fixed), an upper body that breathes, leans
+  // and turns, two arms that gesture and tap, and a head that looks around and blinks.
+  // Local -z faces the table; the hips are at y 0.6.
+  function skeleton({ shell, skin, legs, shoe, torso, hand, decorate }) {
+    const root = new THREE.Group(), lower = new THREE.Group(), u = new THREE.Group();
+    [-1, 1].forEach((s) => {
+      lower.add(limb(V(s * 0.1, 0.6, -0.02), V(s * 0.11, 0.58, -0.34), 0.082, legs));
+      lower.add(mesh(new THREE.SphereGeometry(0.08, 12, 8), legs, s * 0.11, 0.58, -0.35));
+      lower.add(limb(V(s * 0.11, 0.57, -0.36), V(s * 0.11, 0.12, -0.4), 0.068, legs));
+      lower.add(mesh(new RoundedBoxGeometry(0.11, 0.075, 0.21, 2, 0.03), shoe, s * 0.11, 0.045, -0.45));
+    });
+    lower.add(mesh(new RoundedBoxGeometry(0.36, 0.16, 0.3, 2, 0.07), legs, 0, 0.6, -0.02));
+    root.add(bake(lower));
+    const upper = new THREE.Group(); upper.position.y = 0.6;
+    const body = lathe(torso, shell, 28); body.scale.z = 0.8; u.add(body);
+    [-1, 1].forEach((s) => u.add(mesh(new THREE.SphereGeometry(0.085, 14, 10), shell, s * 0.235, 0.4, 0)));
+    u.add(mesh(new THREE.CylinderGeometry(0.052, 0.062, 0.12, 14), skin, 0, 0.54, 0));
+    const arms = [-1, 1].map((s) => {
+      const arm = new THREE.Group(), a = new THREE.Group(); arm.position.set(s * 0.25, 0.4, 0);
+      const E = V(s * 0.04, -0.25, -0.07), H = V(-s * 0.04, -0.21, -0.41);
+      a.add(limb(V(0, 0, 0), E, 0.058, shell));
+      a.add(limb(E, H, 0.05, shell));
+      a.add(mesh(new THREE.SphereGeometry(0.058, 12, 8), hand, H.x, H.y, H.z - 0.02));
+      arm.add(bake(a)); upper.add(arm); return arm;
+    });
+    decorate?.(u);
+    upper.add(bake(u));
+    const head = new THREE.Group(); head.position.y = 0.56; upper.add(head);
+    root.add(upper);
+    return { root, upper, head, arms };
+  }
+
   const HEADS = ['round', 'box', 'tall'];
   function agentFigure(m) {
-    const g = new THREE.Group(), h = hash(m.id);
-    const head = HEADS[h % 3];
-    const body = std({ color: m.color, roughness: 0.5, metalness: 0.05 });
-    const eyeMat = new THREE.MeshBasicMaterial({ color: '#8fe0bd' });
-    const torso = mesh(new THREE.CapsuleGeometry(0.21, 0.26, 4, 16), body, 0, 0.84, 0); torso.scale.set(1.18, 1, 0.82); g.add(torso);
-    const chest = mesh(new RoundedBoxGeometry(0.2, 0.14, 0.04, 2, 0.015), M.visor, 0, 0.92, -0.17); g.add(chest);
-    const led = mesh(new THREE.CircleGeometry(0.018, 10), eyeMat, 0.05, 0.93, -0.192); led.rotation.y = Math.PI; led.userData.solo = true; g.add(led);
-    [-1, 1].forEach((s) => g.add(mesh(new THREE.SphereGeometry(0.075, 12, 8), M.joint, s * 0.25, 1.0, 0)));
-    const collar = mesh(new THREE.TorusGeometry(0.09, 0.025, 8, 20), M.joint, 0, 1.11, 0); collar.rotation.x = Math.PI / 2; g.add(collar);
-    g.add(mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.12, 12), M.joint, 0, 1.15, 0));
-    const skull = head === 'box' ? mesh(new RoundedBoxGeometry(0.42, 0.36, 0.38, 3, 0.12), M.porcelain)
-      : head === 'tall' ? mesh(new THREE.CapsuleGeometry(0.17, 0.14, 4, 16), M.porcelain) : mesh(new THREE.SphereGeometry(0.22, 24, 16), M.porcelain);
-    skull.position.y = 1.39; g.add(skull);
-    const visor = mesh(new THREE.CapsuleGeometry(0.085, 0.2, 4, 16), M.visor, 0, 1.4, -0.19); visor.rotation.z = Math.PI / 2; visor.scale.set(1, 1, 0.55); g.add(visor);
-    [-0.07, 0.07].forEach((x) => { const e = mesh(new THREE.CapsuleGeometry(0.018, 0.03, 2, 8), eyeMat, x, 1.405, -0.235); e.userData.solo = false; g.add(e); });
-    const top = head === 'tall' ? 1.71 : head === 'box' ? 1.6 : 1.63;
-    g.add(mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 6), M.joint, 0.06, top, 0));
-    g.add(mesh(new THREE.SphereGeometry(0.025, 10, 8), eyeMat, 0.06, top + 0.07, 0));
+    const h = hash(m.id), kind = HEADS[h % 3];
+    const shell = lacquer({ color: m.color, roughness: 0.4 }, 0.9, 0.22);
+    const porcelain = M.porcelain;
+    const eyeMat = new THREE.MeshBasicMaterial({ color: '#8fe0bd', toneMapped: false });
+    const { root, upper, head, arms } = skeleton({
+      shell, skin: M.joint, legs: shell, shoe: M.joint, hand: porcelain,
+      torso: [[0, 0], [0.15, 0], [0.185, 0.04], [0.19, 0.14], [0.212, 0.28], [0.232, 0.38], [0.2, 0.46], [0.1, 0.51], [0, 0.51]],
+      // Chest: a dark plate with a light that shares the eyes' colour, and a seam at the waist.
+      decorate: (c) => {
+        c.add(mesh(new RoundedBoxGeometry(0.2, 0.13, 0.04, 3, 0.016), M.visor, 0, 0.3, -0.16));
+        const core = mesh(new THREE.CircleGeometry(0.02, 16), eyeMat, 0.05, 0.31, -0.182); core.rotation.y = Math.PI; c.add(core);
+        const seam = mesh(new THREE.TorusGeometry(0.18, 0.012, 8, 40), M.joint, 0, 0.06, 0); seam.rotation.x = Math.PI / 2; seam.scale.y = 0.8; c.add(seam);
+        const collar = mesh(new THREE.TorusGeometry(0.085, 0.022, 8, 24), M.joint, 0, 0.5, 0); collar.rotation.x = Math.PI / 2; c.add(collar);
+      },
+    });
+    // Head
+    const hg = new THREE.Group();
+    const skull = kind === 'box' ? mesh(new RoundedBoxGeometry(0.42, 0.36, 0.38, 3, 0.13), porcelain)
+      : kind === 'tall' ? mesh(new THREE.CapsuleGeometry(0.17, 0.14, 6, 24), porcelain) : mesh(new THREE.SphereGeometry(0.22, 28, 18), porcelain);
+    skull.position.y = 0.23; hg.add(skull);
+    const visor = mesh(new THREE.CapsuleGeometry(0.088, 0.21, 6, 20), M.visor, 0, 0.24, -0.19); visor.rotation.z = Math.PI / 2; visor.scale.set(1, 1, 0.55); hg.add(visor);
+    const top = kind === 'tall' ? 0.55 : kind === 'box' ? 0.44 : 0.47;
+    hg.add(mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.12, 6), M.joint, 0.06, top, 0));
+    const tip = mesh(new THREE.SphereGeometry(0.024, 12, 8), eyeMat, 0.06, top + 0.07, 0); hg.add(tip);
     [-1, 1].forEach((s) => {
-      const ear = mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 16), body, s * (head === 'box' ? 0.23 : 0.215), 1.39, 0); ear.rotation.z = Math.PI / 2; g.add(ear);
-      const arm = mesh(new THREE.CapsuleGeometry(0.055, 0.3, 4, 10), body, s * 0.25, 0.86, -0.17); arm.rotation.x = -1.15; g.add(arm);
-      g.add(mesh(new THREE.SphereGeometry(0.06, 12, 8), M.porcelain, s * 0.23, 0.79, -0.38));
+      const ear = mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.05, 24), shell, s * (kind === 'box' ? 0.23 : 0.215), 0.23, 0); ear.rotation.z = Math.PI / 2; hg.add(ear);
+      const ring = mesh(new THREE.TorusGeometry(0.04, 0.008, 6, 20), M.joint, s * (kind === 'box' ? 0.258 : 0.243), 0.23, 0); ring.rotation.y = Math.PI / 2; hg.add(ring);
     });
-    [-0.11, 0.11].forEach((x) => {
-      const t = mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 10), body, x, 0.58, -0.12); t.rotation.x = Math.PI / 2; g.add(t);
-      g.add(mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 10), body, x, 0.3, -0.32));
-    });
-    const out = bake(g);
-    out.userData.eyes = eyeMat; out.userData.body = body;
-    return out;
+    head.add(bake(hg));
+    const eyes = eyePair(new THREE.CapsuleGeometry(0.019, 0.032, 4, 10), 0.07, eyeMat);
+    eyes.position.set(0, 0.245, -0.238); head.add(eyes);
+    const glow = glowSprite('#8fe0bd', 0.55, 0.3, 0.3); glow.position.set(0, 0.245, -0.29); head.add(glow);
+    Object.assign(root.userData, { upper, head, arms, eyes, glow, eyeMat, body: shell });
+    return root;
   }
+
   const SKIN = ['#e2b896', '#d9a98a', '#c68c6a', '#a8714f', '#7d5038', '#f0cdb0'];
   const HAIR = ['#1f1712', '#3a2418', '#5b3a22', '#8a6a48', '#2b2b2b', '#b9b2a6'];
   function personFigure(m) {
-    const g = new THREE.Group(), h = hash(m.id);
-    const cloth = std({ color: m.color, roughness: 0.85 });
-    const skinM = std({ color: SKIN[h % SKIN.length], roughness: 0.6 });
-    const hairM = std({ color: HAIR[(h >>> 3) % HAIR.length], roughness: 0.8 });
-    const torso = mesh(new THREE.CapsuleGeometry(0.2, 0.28, 4, 16), cloth, 0, 0.85, 0); torso.scale.set(1.15, 1, 0.78); g.add(torso);
-    const collar = mesh(new THREE.TorusGeometry(0.075, 0.022, 6, 16), std({ color: '#f1ece3', roughness: 0.8 }), 0, 1.1, -0.01); collar.rotation.x = Math.PI / 2; g.add(collar);
-    g.add(mesh(new THREE.CylinderGeometry(0.06, 0.065, 0.12, 12), skinM, 0, 1.15, 0));
-    const headM = mesh(new THREE.SphereGeometry(0.17, 20, 14), skinM, 0, 1.36, 0); headM.scale.set(1, 1.12, 1); g.add(headM);
-    g.add(mesh(new THREE.SphereGeometry(0.022, 8, 6), skinM, 0, 1.34, -0.17));
-    [-1, 1].forEach((s) => g.add(mesh(new THREE.SphereGeometry(0.035, 8, 6), skinM, s * 0.168, 1.35, 0)));
+    const h = hash(m.id);
+    const cloth = std({ color: m.color, roughness: 0.82 });
+    const skinM = std({ color: SKIN[h % SKIN.length], roughness: 0.55 });
+    const hairM = std({ color: HAIR[(h >>> 3) % HAIR.length], roughness: 0.75 });
+    const { root, upper, head, arms } = skeleton({
+      shell: cloth, skin: skinM, legs: std({ color: '#2b2f3a', roughness: 0.8 }), shoe: M.joint, hand: skinM,
+      torso: [[0, 0], [0.16, 0], [0.19, 0.05], [0.19, 0.16], [0.205, 0.3], [0.225, 0.4], [0.18, 0.47], [0.08, 0.5], [0, 0.5]],
+      decorate: (c) => {
+        const shirt = std({ color: '#f1ece3', roughness: 0.8 });
+        const collar = mesh(new THREE.TorusGeometry(0.07, 0.022, 8, 24), shirt, 0, 0.49, -0.005); collar.rotation.x = Math.PI / 2; c.add(collar);
+        const placket = mesh(new RoundedBoxGeometry(0.035, 0.3, 0.02, 2, 0.008), shirt, 0, 0.33, -0.162); placket.rotation.x = 0.1; c.add(placket);
+      },
+    });
+    const hg = new THREE.Group();
+    const skull = mesh(new THREE.SphereGeometry(0.17, 28, 18), skinM, 0, 0.2, 0); skull.scale.set(1, 1.12, 1); hg.add(skull);
+    hg.add(mesh(new THREE.SphereGeometry(0.024, 10, 8), skinM, 0, 0.18, -0.172));
+    [-1, 1].forEach((s) => { const ear = mesh(new THREE.SphereGeometry(0.036, 12, 8), skinM, s * 0.168, 0.19, 0); ear.scale.set(0.6, 1, 0.8); hg.add(ear); });
     const style = (h >>> 6) % 3;
-    const cap = mesh(new THREE.SphereGeometry(0.18, 20, 10, 0, Math.PI * 2, 0, Math.PI / (style === 1 ? 1.6 : 1.9)), hairM, 0, 1.4, 0.02); cap.rotation.x = 0.25; g.add(cap);
-    if (style === 2) g.add(mesh(new THREE.SphereGeometry(0.08, 12, 8), hairM, 0, 1.5, 0.16));
+    const cap = mesh(new THREE.SphereGeometry(0.182, 28, 12, 0, Math.PI * 2, 0, Math.PI / (style === 1 ? 1.6 : 1.9)), hairM, 0, 0.24, 0.02); cap.rotation.x = 0.25; hg.add(cap);
+    if (style === 2) hg.add(mesh(new THREE.SphereGeometry(0.085, 16, 12), hairM, 0, 0.34, 0.16));
+    if (style === 0) { const fr = mesh(new THREE.SphereGeometry(0.17, 24, 8, Math.PI * 0.62, Math.PI * 0.76, 0.5, 0.42), hairM, 0, 0.215, 0); hg.add(fr); }
+    // Brows give the face direction without a cartoon mouth.
+    [-1, 1].forEach((s) => { const b = mesh(new RoundedBoxGeometry(0.05, 0.011, 0.02, 2, 0.005), hairM, s * 0.058, 0.25, -0.158); b.rotation.z = s * -0.08; hg.add(b); });
     if ((h >>> 9) % 3 === 0) {
-      [-0.065, 0.065].forEach((x) => g.add(mesh(new THREE.TorusGeometry(0.045, 0.008, 6, 16), M.frame, x, 1.38, -0.165)));
-      g.add(mesh(new THREE.BoxGeometry(0.04, 0.008, 0.008), M.frame, 0, 1.38, -0.165));
+      [-0.062, 0.062].forEach((x) => hg.add(mesh(new THREE.TorusGeometry(0.042, 0.007, 8, 20), M.frame, x, 0.215, -0.17)));
+      hg.add(mesh(new THREE.BoxGeometry(0.035, 0.007, 0.007), M.frame, 0, 0.218, -0.172));
     }
-    [-1, 1].forEach((s) => {
-      const arm = mesh(new THREE.CapsuleGeometry(0.055, 0.3, 4, 10), cloth, s * 0.24, 0.86, -0.17); arm.rotation.x = -1.15; g.add(arm);
-      g.add(mesh(new THREE.SphereGeometry(0.05, 12, 8), skinM, s * 0.22, 0.79, -0.37));
-    });
-    const legs = std({ color: '#2b2f3a', roughness: 0.8 });
-    [-0.11, 0.11].forEach((x) => {
-      const t = mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 10), legs, x, 0.58, -0.12); t.rotation.x = Math.PI / 2; g.add(t);
-      g.add(mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 10), legs, x, 0.3, -0.32));
-      g.add(mesh(new RoundedBoxGeometry(0.1, 0.06, 0.18, 2, 0.02), M.joint, x, 0.05, -0.38));
-    });
-    return bake(g);
+    head.add(bake(hg));
+    const eyes = eyePair(new THREE.SphereGeometry(0.017, 12, 8), 0.058, M.visor);
+    eyes.position.set(0, 0.215, -0.152); head.add(eyes);
+    Object.assign(root.userData, { upper, head, arms, eyes, body: cloth });
+    return root;
   }
 
   function buildTable(R) {
-    const g = new THREE.Group(), Y = 0.76;
-    g.add(mesh(new THREE.CylinderGeometry(R, R, 0.07, 72), [M.wood, M.table, M.wood], 0, Y, 0));
-    const lip = mesh(new THREE.TorusGeometry(R, 0.035, 6, 72), M.wood, 0, Y - 0.005, 0); lip.rotation.x = Math.PI / 2; g.add(lip);
-    g.add(mesh(new THREE.CylinderGeometry(0.22, 0.3, Y - 0.05, 20), M.wood, 0, (Y - 0.05) / 2, 0));
-    g.add(mesh(new THREE.CylinderGeometry(0.85, 0.9, 0.05, 36), M.metal, 0, 0.025, 0));
-    // A cable port and a water jug in the middle: details that make it a working table.
-    g.add(mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 20), M.alu, 0.35, Y + 0.04, -0.2));
-    const jug = std({ color: '#d7e6e4', roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.55 });
-    const j = mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.26, 20), jug, -0.25, Y + 0.17, 0.2); j.userData.solo = true; j.userData.noShadow = true; g.add(j);
+    const g = new THREE.Group(), Y = 0.76, H = 0.075, top = Y + H / 2;
+    const face = mesh(new THREE.CircleGeometry(R - 0.03, 120), M.table, 0, top, 0); face.rotation.x = -Math.PI / 2; g.add(face);
+    // A rounded, lacquered edge all around.
+    const prof = [[R - 0.08, Y - H / 2]];
+    for (let i = 0; i <= 12; i++) { const th = -Math.PI / 2 + (i / 12) * Math.PI; prof.push([R - 0.04 + Math.cos(th) * 0.04, Y + Math.sin(th) * (H / 2)]); }
+    prof.push([R - 0.031, top]);
+    g.add(lathe(prof, M.tableEdge, 120));
+    const under = mesh(new THREE.CircleGeometry(R - 0.07, 64), M.tableEdge, 0, Y - H / 2, 0); under.rotation.x = Math.PI / 2; g.add(under);
+    // Brass inlay rings.
+    [[R - 0.205, R - 0.192], [0.5, 0.508]].forEach(([a, b]) => { const r = mesh(new THREE.RingGeometry(a, b, 120), M.brass, 0, top + 0.0015, 0); r.rotation.x = -Math.PI / 2; r.userData.noShadow = true; g.add(r); });
+    // A sculpted pedestal on a brass-ringed foot.
+    g.add(lathe([[0, 0.012], [0.78, 0.012], [0.8, 0.035], [0.72, 0.06], [0.4, 0.1], [0.24, 0.2], [0.17, 0.36], [0.17, 0.5], [0.22, 0.62], [0.4, Y - H / 2 - 0.005], [0, Y - H / 2 - 0.005]], M.tableEdge, 64));
+    const foot = mesh(new THREE.TorusGeometry(0.79, 0.012, 8, 96), M.brass, 0, 0.03, 0); foot.rotation.x = Math.PI / 2; g.add(foot);
+    // The conference puck in the middle (its light, which turns to the speaker, is added separately).
+    g.add(mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.04, 48), M.alu, 0, top + 0.02, 0));
+    const glass = mesh(new THREE.CircleGeometry(0.18, 48), std({ color: '#33403b', roughness: 0.12, metalness: 0.3 }), 0, top + 0.041, 0); glass.rotation.x = -Math.PI / 2; g.add(glass);
+    // A carafe and two glasses: details that make it a working table.
+    const jug = std({ color: '#d7e6e4', roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.45 });
+    const j = lathe([[0, 0], [0.085, 0], [0.095, 0.05], [0.09, 0.18], [0.06, 0.25], [0.055, 0.3], [0.065, 0.31]], jug, 28); j.position.set(-0.42, top, 0.3); j.userData.solo = true; j.userData.noShadow = true; g.add(j);
+    [[-0.22, 0.42], [-0.5, 0.06]].forEach(([x, z]) => { const gl = lathe([[0, 0], [0.04, 0], [0.045, 0.1]], jug, 20); gl.position.set(x, top, z); gl.userData.solo = true; gl.userData.noShadow = true; g.add(gl); });
     g.add(blob(R * 1.15, 0, 0, 0.7));
     return bake(g);
+  }
+
+  // The puck's light: a bright arc that turns to whoever is speaking, over a faint full ring.
+  const beacon = new THREE.Group();
+  {
+    const faint = mesh(new THREE.RingGeometry(0.205, 0.225, 64), new THREE.MeshBasicMaterial(additive({ color: '#7fe3b4', opacity: 0.18 }))); faint.rotation.x = -Math.PI / 2;
+    const arc = mesh(new THREE.RingGeometry(0.2, 0.232, 32, 1, -Math.PI / 2 - 0.5, 1.0), new THREE.MeshBasicMaterial(additive({ color: '#9ff0c8', opacity: 0.9 }))); arc.rotation.x = -Math.PI / 2;
+    const spot = glowSprite('#9ff0c8', 0.7, 0.7, 0.35); spot.position.y = 0.03;
+    beacon.add(faint, arc, spot);
+    beacon.userData = { arc, spot };
+    beacon.position.y = 0.76 + 0.075 / 2 + 0.045;
+    scene.add(beacon);
+  }
+
+  // Dust drifting in the window light.
+  let dust = null;
+  if (!reduce) {
+    const n = weak ? 70 : 180, pos = new Float32Array(n * 3), seedD = [];
+    for (let i = 0; i < n; i++) { pos[i * 3] = -1 + rnd() * 7; pos[i * 3 + 1] = 0.3 + rnd() * 3.2; pos[i * 3 + 2] = -W + 0.5 + rnd() * 6; seedD.push(rnd() * 100); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    dust = new THREE.Points(geo, new THREE.PointsMaterial(additive({ map: glowTex, color: '#fff1d6', size: 0.045, opacity: 0.55, sizeAttenuation: true })));
+    dust.userData.seed = seedD; dust.userData.base = pos.slice();
+    scene.add(dust);
   }
 
   // Everyone's place: people together on the far side, facing the camera; agents fill the rest.
@@ -521,18 +706,18 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     const spots = [];
     people.forEach((m, i) => spots.push({ m, a: start + i * step }));
     for (let i = 0; i < n; i++) spots.push({ m: s.agents[i] || null, a: start + (people.length + i) * step });
-    return { R, spots };
+    return { R, spots, step };
   }
 
   function rebuildSeats(s) {
-    const { R, spots } = layout(s);
+    const { R, spots, step } = layout(s);
     if (!tableGroup || Math.abs(R - seatR) > 0.01) {
       if (tableGroup) { scene.remove(tableGroup); disposeTree(tableGroup); }
-      seatR = R;
-      tableGroup = buildTable(R - 0.55);
+      seatR = R; tableR = R - 0.55;
+      tableGroup = buildTable(tableR);
       scene.add(tableGroup);
       rug.scale.setScalar(Math.max(1, (R + 1.6) / 4.2));
-      pendant.scale.setScalar(Math.max(1, R / 2.6));
+      const ps = Math.max(1, tableR / 1.75); pendant.scale.set(ps, 1, ps);
       frame(true);
     }
     if (seatsGroup) {
@@ -545,7 +730,8 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     pickables.length = 0;
     seatsGroup = new THREE.Group();
     const chairs = new THREE.Group(), things = new THREE.Group();
-    const tableR = R - 0.55, Y = 0.76;
+    const Y = 0.76, top = Y + 0.075 / 2;
+    const arcLen = Math.min(0.62, step * 0.62);
     for (const { m, a } of spots) {
       const x = Math.sin(a) * R, z = Math.cos(a) * R;
       const c = chair(!m); c.position.set(x, 0, z); c.rotation.y = a; chairs.add(c);
@@ -564,23 +750,36 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
       }
       const fig = m.kind === 'agent' ? agentFigure(m) : personFigure(m);
       fig.position.set(x, 0, z); fig.rotation.y = a;
-      fig.userData.id = m.id; fig.userData.phase = hash(m.id) % 100;
+      fig.userData.id = m.id;
       fig.traverse((o) => { if (o.isMesh) { o.userData.id = m.id; pickables.push(o); } });
       seatsGroup.add(fig);
+      // The table edge in front of each seat lights up in its owner's colour when they talk or type.
+      const glowCol = new THREE.Color(m.color).lerp(new THREE.Color('#ffffff'), 0.15);
+      const seatGlow = mesh(new THREE.RingGeometry(tableR - 0.175, tableR - 0.045, 28, 1, a - Math.PI / 2 - arcLen / 2, arcLen), new THREE.MeshBasicMaterial(tinted({ color: glowCol, opacity: 0 })), 0, top + 0.003, 0);
+      seatGlow.rotation.x = -Math.PI / 2; seatGlow.userData.ownMat = true; seatsGroup.add(seatGlow);
       // On the table in front of each seat: a notebook and a pen, and a cup for people.
-      const tr = tableR - 0.32, ta = a + 0.18;
-      const nb = mesh(new THREE.BoxGeometry(0.22, 0.014, 0.3), M.paper, Math.sin(a) * tr, Y + 0.042, Math.cos(a) * tr); nb.rotation.y = a + 0.12; things.add(nb);
-      const pen = mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.15, 6), M.frame, Math.sin(a) * tr + Math.cos(a) * 0.14, Y + 0.05, Math.cos(a) * tr - Math.sin(a) * 0.14); pen.rotation.set(Math.PI / 2, 0, a); things.add(pen);
-      if (m.kind !== 'agent') things.add(mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.1, 12), M.mug, Math.sin(ta) * (tableR - 0.22), Y + 0.085, Math.cos(ta) * (tableR - 0.22)));
+      const tr = tableR - 0.36, ta = a + 0.2;
+      const nb = mesh(new RoundedBoxGeometry(0.22, 0.014, 0.3, 2, 0.006), M.paper, Math.sin(a) * tr, top + 0.007, Math.cos(a) * tr); nb.rotation.y = a + 0.12; things.add(nb);
+      const pen = mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.15, 8), M.frame, Math.sin(a) * tr + Math.cos(a) * 0.14, top + 0.012, Math.cos(a) * tr - Math.sin(a) * 0.14); pen.rotation.set(Math.PI / 2, 0, a); things.add(pen);
+      if (m.kind !== 'agent') things.add(lathe([[0, 0], [0.04, 0], [0.047, 0.1], [0.044, 0.1]], M.mug, 20).translateX(Math.sin(ta) * (tableR - 0.26)).translateY(top).translateZ(Math.cos(ta) * (tableR - 0.26)));
       const plate = label(m.plate, `o3-plate ${m.kind === 'agent' ? 'agent' : 'human'} ${m.online ? '' : 'off'}`);
       plate.element.setAttribute('role', 'button'); plate.element.tabIndex = 0;
       plate.element.title = m.title || m.name;
       plate.element.onclick = () => onPick?.(m.id);
       plate.element.onkeydown = (e) => { if (e.key === 'Enter') onPick?.(m.id); };
+      plate.element.onpointerenter = () => { hoverId = m.id; };
+      plate.element.onpointerleave = () => { if (hoverId === m.id) hoverId = null; };
+      plate.userData.inner.style.setProperty('--seat', `#${glowCol.getHexString()}`);
       // The name sits on the table edge in front of each seat, like a desk name card; bubbles go above the head.
       plate.position.set(Math.sin(a) * (tableR + 0.02), Y + 0.12, Math.cos(a) * (tableR + 0.02)); seatsGroup.add(plate);
-      const prev = old.get(m.id);
-      people.set(m.id, { m, fig, plate, bubble: null, bubbleKey: '', pos: new THREE.Vector3(x, 1.42, z), eyes: fig.userData.eyes, body: fig.userData.body, lean: 0, prevBubble: prev?.bubbleKey });
+      const prev = old.get(m.id), u = fig.userData;
+      const p = {
+        m, a, fig, plate, seatGlow, upper: u.upper, head: u.head, arms: u.arms, eyes: u.eyes, glow: u.glow, eyeMat: u.eyeMat,
+        bubble: null, bubbleKey: '', pos: new THREE.Vector3(x, 1.42, z), phase: (hash(m.id) % 1000) / 100,
+        yaw: prev?.yaw || 0, pitch: 0, lean: 0, turn: 0, talkStart: prev?.talkStart ?? -99, talkUntil: prev?.talkUntil ?? -99,
+        pingT: -99, lookAt: null, lookUntil: -99, blinkAt: T + 1 + Math.random() * 4, blinkEnd: 0, talkClass: false,
+      };
+      people.set(m.id, p);
     }
     seatsGroup.add(bake(chairs), bake(things));
     scene.add(seatsGroup);
@@ -588,7 +787,7 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   }
 
   // ---------- state from the app ----------
-  let last = null, paused = false;
+  let last = null, paused = false, hoverId = null;
   function update(s) {
     last = s;
     const sig = JSON.stringify([s.agentSeats, s.canAdd, s.people.map((m) => [m.id, m.color, m.kind]), s.agents.map((m) => m && [m.id, m.color])]);
@@ -601,16 +800,16 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
       if (p.lastPlate !== m.plate) { p.lastPlate = m.plate; pi.innerHTML = m.plate; }
       pi.classList.toggle('off', !m.online);
       p.plate.element.title = m.title || m.name;
-      // Offline agents doze: eyes off, a little slumped. Paused agents' eyes go red.
-      if (p.eyes) p.eyes.color.set(s.paused ? '#ff6a55' : !m.online ? '#3a3d40' : m.pending ? '#f2c46a' : '#8fe0bd');
-      const lean = m.kind === 'agent' && !m.online ? 0.14 : 0;
-      if (p.lean !== lean) { p.lean = lean; p.fig.rotation.x = 0; p.fig.rotateX(-lean); p.fig.position.y = -lean * 0.25; }
+      // Offline agents doze; paused agents' eyes go red; an agent still settling in glows amber.
+      if (p.eyeMat) p.eyeMat.color.set(s.paused ? '#ff6a55' : !m.online ? '#3a3d40' : m.pending ? '#f2c46a' : '#8fe0bd');
+      if (p.glow) p.glow.material.color.copy(p.eyeMat.color);
       setBubble(p, s.bubbles[m.id]);
     }
     if (s.paused !== paused) {
       paused = s.paused;
-      scene.background.copy(paused ? BG_PAUSED : BG); scene.fog.color.copy(scene.background);
-      lamp.color.set(paused ? '#ffb7a0' : '#ffd9a0');
+      applyLook();
+      beacon.userData.arc.material.color.set(paused ? '#ff8a70' : '#9ff0c8');
+      beacon.userData.spot.material.color.set(paused ? '#ff8a70' : '#9ff0c8');
     }
     if (board.title !== s.title || board.purpose !== s.purpose || board.paused !== s.paused) { board = { title: s.title, purpose: s.purpose, paused: s.paused }; drawBoard(); }
     invalidate();
@@ -621,6 +820,10 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     p.bubbleKey = key;
     dropLabel(p.bubble); p.bubble = null;
     if (!b) return;
+    if (b !== 'typing') {
+      // They talk for about as long as it takes to say it.
+      p.talkStart = T; p.talkUntil = T + THREE.MathUtils.clamp(String(b.text).length * 0.055, 1.4, 4.5);
+    }
     const el = b === 'typing' ? '<i></i><i></i><i></i>' : escapeHtml(b.text);
     const o = label(el, `o3-bubble ${b === 'typing' ? 'dots' : ''} ${b.long ? 'long' : ''}`);
     o.userData.keep = true; o.center.set(0.5, 1);
@@ -629,41 +832,80 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
   }
   const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  // A line that carries a message across the table, from the speaker to whoever it is for.
-  const arcs = [];
-  const arcMat = new THREE.MeshBasicMaterial({ color: '#2f9a62', transparent: true, opacity: 0.5 });
-  const sparkGeo = new THREE.SphereGeometry(0.045, 12, 8), sparkMat = new THREE.MeshBasicMaterial({ color: '#5fd39a' });
+  // A message crosses the table as a comet of light, from the speaker to whoever it is for,
+  // and lands with a ripple over their head.
+  const arcs = [], ripples = [];
+  const arcShader = {
+    vertexShader: 'varying float vU; void main(){ vU = uv.x; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform float uHead; uniform float uFade; uniform vec3 uColor; varying float vU;
+      void main(){
+        float d = uHead - vU;
+        float trail = d >= 0.0 ? exp(-d * 6.0) : exp(d * 80.0);
+        float a = (trail * 0.95 + step(vU, uHead) * 0.12) * uFade;
+        gl_FragColor = vec4(mix(uColor, vec3(0.75, 1.0, 0.88), trail * trail * 0.7), min(1.0, a));
+        #include <colorspace_fragment>
+      }`,
+  };
   function pulse(from, toIds) {
     const a = people.get(from);
-    if (!a || reduce) return;
+    if (!a) return;
+    if (toIds.length) { a.lookAt = toIds[0]; a.lookUntil = T + 3.5; }
+    if (reduce) return;
+    const col = new THREE.Color('#1f9e68');
     for (const id of toIds) {
       const b = people.get(id);
       if (!b) continue;
-      const mid = a.pos.clone().add(b.pos).multiplyScalar(0.5); mid.y += 1.0;
-      const curve = new THREE.QuadraticBezierCurve3(a.pos.clone(), mid, b.pos.clone());
-      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 40, 0.009, 5), arcMat.clone());
-      const spark = new THREE.Mesh(sparkGeo, sparkMat);
+      b.lookAt = from; b.lookUntil = T + 3.5;
+      const p0 = a.pos.clone().add(V(0, -0.05, 0)), p1 = b.pos.clone().add(V(0, -0.05, 0));
+      const mid = p0.clone().add(p1).multiplyScalar(0.5); mid.y += 0.9 + p0.distanceTo(p1) * 0.12;
+      const curve = new THREE.QuadraticBezierCurve3(p0, mid, p1);
+      const mat = new THREE.ShaderMaterial({ ...arcShader, uniforms: { uHead: { value: 0 }, uFade: { value: 1 }, uColor: { value: col.clone() } }, ...tinted({}) });
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, 0.013, 6), mat);
+      const spark = new THREE.Sprite(new THREE.SpriteMaterial(tinted({ map: glowTex, color: '#2fd08a', opacity: 1 }))); spark.scale.setScalar(0.3);
+      const core = glowSprite('#ffffff', 0.5, 0.5, 1); spark.add(core);
       scene.add(tube, spark);
-      arcs.push({ curve, tube, spark, t: 0 });
+      arcs.push({ curve, tube, spark, t: 0, to: b, col, landed: false });
     }
     invalidate();
+  }
+  function ripple(p, col) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial(tinted({ map: ringTex, color: col, opacity: 1 })));
+    s.position.copy(p.pos).add(V(0, 0.05, 0)); s.scale.setScalar(0.2); scene.add(s);
+    ripples.push({ s, t: 0 });
   }
 
   // ---------- picking someone ----------
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
-  let downAt = null;
-  renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+  let downAt = null, hoverAt = null;
+  const pickAt = (x, y) => {
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    return ray.intersectObjects(pickables, false)[0];
+  };
+  renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; lastInput = T; });
   renderer.domElement.addEventListener('pointerup', (e) => {
     if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 6) return;
-    const r = renderer.domElement.getBoundingClientRect();
-    ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-    ray.setFromCamera(ptr, camera);
-    const hit = ray.intersectObjects(pickables, false)[0];
+    const hit = pickAt(e.clientX, e.clientY);
     if (hit?.object.userData.empty) onEmpty?.();
     else if (hit?.object.userData.id) onPick?.(hit.object.userData.id);
   });
+  // With a mouse, the seat under the pointer lights up (checked at most once a frame).
+  renderer.domElement.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && !e.buttons) hoverAt = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerleave', () => { hoverAt = null; hoverId = null; renderer.domElement.style.cursor = ''; invalidate(); });
 
   // ---------- camera ----------
+  // It glides in when the office opens, then sways very slightly until someone turns the room.
+  let home = { d: 8, elev: 0.55 }, intro = reduce ? 1 : 0;
+  const easeOut = (x) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
+  function placeCamera() {
+    const k = easeOut(intro), sway = reduce ? 0 : 1 - Math.min(1, (1 - Math.min(1, intro)) * 4);
+    const az = CAM_ANGLE + (1 - k) * 0.32 + Math.sin(T * 0.11) * 0.045 * sway;
+    const elev = home.elev - (1 - k) * 0.12 + Math.sin(T * 0.083) * 0.012 * sway;
+    const d = home.d * (1 + (1 - k) * 0.14);
+    camera.position.set(Math.sin(az) * Math.cos(elev) * d, 0.8 + Math.sin(elev) * d, Math.cos(az) * Math.cos(elev) * d);
+    controls.update();
+  }
   function frame(force) {
     const w = host.clientWidth, h = host.clientHeight;
     if (!w || !h) return;
@@ -678,12 +920,12 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     const vf = THREE.MathUtils.degToRad(camera.fov) / 2;
     const hf = Math.atan(Math.tan(vf) * camera.aspect);
     const d = Math.max(r / Math.sin(Math.min(vf * 1.15, hf)), 4.5);
-    const elev = tall ? 0.72 : 0.55;
-    pendant.visible = !tall; // seen from above on a phone, the lamp would hide the far side of the table
-    camera.position.set(Math.sin(CAM_ANGLE) * Math.cos(elev) * d, 0.8 + Math.sin(elev) * d, Math.cos(CAM_ANGLE) * Math.cos(elev) * d);
+    home = { d, elev: tall ? 0.72 : 0.55 };
+    scene.fog.near = d + 5; scene.fog.far = d + 22; // haze only beyond the table, however far the camera sits
+    pendant.visible = !tall; // seen from above on a phone, the lamp would cross the far side of the table
     controls.minDistance = Math.max(3, d * 0.4);
     controls.maxDistance = d * 1.5;
-    controls.update();
+    if (!touched || force) placeCamera();
     invalidate();
   }
   function resize() {
@@ -694,6 +936,8 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
     frame(false);
   }
   const ro = new ResizeObserver(resize); ro.observe(host);
+  let inView = true;
+  const io = new IntersectionObserver(([e]) => { inView = e.isIntersecting; }); io.observe(host);
 
   // Labels on the far side of the table fade back, so the near side stays readable.
   const _v = new THREE.Vector3(), _c = new THREE.Vector3();
@@ -704,42 +948,150 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
       if (!o.parent || o.userData.keep) continue;
       o.getWorldPosition(_v);
       const k = THREE.MathUtils.clamp((_v.distanceTo(_c) - dc + 0.6) / 1.8, 0, 1);
-      o.element.style.opacity = (1 - k * 0.72).toFixed(2);
+      const op = (1 - k * 0.72).toFixed(2);
+      if (o.userData.op !== op) { o.userData.op = op; o.element.style.opacity = op; }
     }
   }
 
-  // ---------- loop: draw only when something changed ----------
-  const clockT = new THREE.Clock();
-  let lastFrame = 0, avg = 16, frames = 0, alive = true;
-  const typing = () => last && Object.values(last.bubbles).some((b) => b === 'typing');
-  renderer.setAnimationLoop(() => {
-    if (!alive || document.hidden || !host.clientWidth) return;
-    const dt = Math.min(clockT.getDelta(), 0.1), t = clockT.elapsedTime;
+  // ---------- motion ----------
+  const wrapA = (x) => Math.atan2(Math.sin(x), Math.cos(x));
+  const clamp = THREE.MathUtils.clamp;
+  // Who the room looks at: whoever spoke last (for a moment after they finish), else whoever types.
+  function focusOf() {
+    let best = null;
+    for (const p of people.values()) if (T < p.talkUntil + 2.5 && (!best || p.talkStart > best.talkStart)) best = p;
+    if (best) return best;
+    if (last) for (const [id, b] of Object.entries(last.bubbles)) if (b === 'typing' && people.get(id)) return people.get(id);
+    return null;
+  }
+  let lively = false; // someone talking or typing, or a message in the air: draw at the full rate
+  function animate(dt) {
+    const ease = (s) => 1 - Math.exp(-dt * s);
+    const fp = focusOf();
+    lively = !!fp || arcs.length > 0 || ripples.length > 0;
+    for (const [id, p] of people) {
+      const agent = p.m.kind === 'agent', online = p.m.online, dozing = agent && !online;
+      const talking = T < p.talkUntil, typing = last?.bubbles[id] === 'typing';
+      const ph = p.phase;
+      // Where to look: at whoever they are answering, else the speaker, else wander slowly.
+      const tgt = (T < p.lookUntil && people.get(p.lookAt)) || (fp && fp !== p ? fp : null);
+      let yaw;
+      if (dozing) yaw = 0;
+      else if (tgt) yaw = clamp(wrapA(Math.atan2(tgt.pos.x - p.pos.x, tgt.pos.z - p.pos.z) - (p.a + Math.PI)), -1.15, 1.15);
+      else yaw = 0.3 * Math.sin(T * 0.19 + ph) + 0.12 * Math.sin(T * 0.47 + ph * 2);
+      p.yaw += (yaw - p.yaw) * ease(talking ? 4.5 : 3);
+      const pitch = dozing ? -0.38 : typing ? -0.26 : talking ? 0.05 + 0.05 * Math.sin(T * 7.2 + ph) : 0.04 * Math.sin(T * 0.37 + ph);
+      p.pitch += (pitch - p.pitch) * ease(talking ? 10 : 4);
+      const roll = talking ? 0.04 * Math.sin(T * 2.9 + ph) : 0.012 * Math.sin(T * 0.31 + ph);
+      p.head.rotation.set(p.pitch, p.yaw * 0.72, roll, 'YXZ');
+      // Body: breathes, leans in to talk or type, slumps when an agent is offline, turns a little.
+      const lean = dozing ? -0.17 : talking ? -0.07 : typing ? -0.1 : 0;
+      p.lean += (lean - p.lean) * ease(3);
+      const breath = Math.sin(T * 1.45 + ph);
+      p.upper.rotation.set(p.lean + breath * 0.008, p.yaw * 0.26, 0, 'YXZ');
+      p.upper.scale.set(1 + breath * 0.006, 1 + breath * 0.012, 1 + breath * 0.006);
+      // Arms: tap at the table while typing; a hand comes up now and then while talking.
+      p.arms.forEach((arm, i) => {
+        let x = 0;
+        if (typing) x = Math.max(0, Math.sin(T * 12 + ph + i * 2.6)) * 0.09;
+        else if (talking && i === (Math.floor(ph) % 2)) x = 0.18 + 0.12 * Math.max(0, Math.sin(T * 2.4 + ph));
+        arm.rotation.x += (x - arm.rotation.x) * ease(typing ? 22 : 6);
+      });
+      // Blinks every few seconds; an agent's eyes flicker with its voice.
+      if (T > p.blinkAt) { p.blinkEnd = T + 0.13; p.blinkAt = T + 2.2 + Math.random() * 4.5; }
+      let ey = T < p.blinkEnd ? 0.1 : 1;
+      if (dozing) ey = 0.3;
+      else if (agent && talking) ey *= 0.7 + 0.45 * Math.abs(Math.sin(T * 15 + ph) * Math.sin(T * 6.3));
+      p.eyes.scale.y += (ey - p.eyes.scale.y) * ease(28);
+      if (p.glow) {
+        const g = !online ? 0 : talking ? 0.75 + 0.25 * Math.sin(T * 13 + ph) : typing ? 0.45 + 0.2 * Math.sin(T * 5) : 0.28;
+        p.glow.material.opacity += (g - p.glow.material.opacity) * ease(10);
+      }
+      // The table edge in front of them.
+      const ping = Math.max(0, 1 - (T - p.pingT) / 1.3);
+      const sg = Math.max(!online ? 0 : talking ? 0.78 + 0.14 * Math.sin(T * 6 + ph) : typing ? 0.36 + 0.16 * Math.sin(T * 4 + ph) : 0.06, ping * 0.8, hoverId === id ? 0.42 : 0);
+      const gm = p.seatGlow.material; gm.opacity += (sg - gm.opacity) * ease(7);
+      // The name card shows who has the floor.
+      const tc = talking || typing;
+      if (tc !== p.talkClass) { p.talkClass = tc; p.plate.userData.inner.classList.toggle('talk', tc); }
+    }
+    // The puck's light turns to the speaker; with nobody talking it circles slowly.
+    const ba = fp ? fp.a : beacon.rotation.y + dt * 0.35;
+    beacon.rotation.y += wrapA(ba - beacon.rotation.y) * ease(fp ? 5 : 30);
+    const bo = fp ? 0.95 : 0.4;
+    const { arc, spot } = beacon.userData;
+    arc.material.opacity += (bo - arc.material.opacity) * ease(4);
+    spot.material.opacity += ((fp ? 0.6 : 0.25) + 0.08 * Math.sin(T * 2) - spot.material.opacity) * ease(4);
+    // Messages in the air.
     for (let i = arcs.length - 1; i >= 0; i--) {
       const a = arcs[i];
-      a.t += dt * 0.6;
-      a.spark.position.copy(a.curve.getPoint(Math.min(1, a.t)));
-      if (a.t > 1) a.tube.material.opacity = Math.max(0, 0.5 - (a.t - 1) * 0.2);
-      if (a.t > 3.5) { scene.remove(a.tube, a.spark); a.tube.geometry.dispose(); a.tube.material.dispose(); arcs.splice(i, 1); }
-      dirty = true;
+      a.t += dt * 0.8;
+      const head = easeInOut(Math.min(1, a.t));
+      a.tube.material.uniforms.uHead.value = head;
+      a.spark.position.copy(a.curve.getPoint(head));
+      a.spark.material.opacity = a.spark.children[0].material.opacity = a.t < 1 ? 1 : Math.max(0, 1 - (a.t - 1) * 4);
+      if (a.t >= 1 && !a.landed) { a.landed = true; a.to.pingT = T; ripple(a.to, a.col); }
+      if (a.t > 1) a.tube.material.uniforms.uFade.value = Math.max(0, 1 - (a.t - 1) * 1.6);
+      if (a.t > 1.7) { scene.remove(a.tube, a.spark); a.tube.geometry.dispose(); a.tube.material.dispose(); a.spark.material.dispose(); a.spark.children[0].material.dispose(); arcs.splice(i, 1); }
     }
-    // Whoever is typing moves a little, so the room shows who is working.
-    if (!reduce && typing()) {
-      for (const [id, p] of people) {
-        const on = last.bubbles[id] === 'typing';
-        p.fig.position.y = -p.lean * 0.25 + (on ? Math.abs(Math.sin(t * 5 + p.fig.userData.phase)) * 0.018 : 0);
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const r = ripples[i]; r.t += dt;
+      const k = r.t / 0.8;
+      r.s.scale.setScalar(0.2 + easeOut(k) * 0.9); r.s.material.opacity = Math.max(0, 1 - k);
+      if (k >= 1) { scene.remove(r.s); r.s.material.dispose(); ripples.splice(i, 1); }
+    }
+    // Dust.
+    if (dust) {
+      const pa = dust.geometry.attributes.position, b = dust.userData.base, sd = dust.userData.seed;
+      for (let i = 0; i < sd.length; i++) {
+        const s = sd[i];
+        pa.array[i * 3] = b[i * 3] + Math.sin(T * 0.13 + s) * 0.25;
+        pa.array[i * 3 + 1] = b[i * 3 + 1] + Math.sin(T * 0.09 + s * 1.7) * 0.3;
+        pa.array[i * 3 + 2] = b[i * 3 + 2] + Math.cos(T * 0.11 + s) * 0.2;
       }
+      pa.needsUpdate = true;
+    }
+  }
+  const easeInOut = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+
+  // ---------- loop ----------
+  // With motion: capped frame rate, lower when the room is quiet. Without: draw only on change.
+  const FPS = weak ? [30, 24] : [60, 30];
+  let lastTick = 0, lastDraw = 0, avg = 16, frames = 0, alive = true, lastInput = -99;
+  let turning = false;
+  controls.addEventListener('start', () => { turning = true; });
+  controls.addEventListener('end', () => { turning = false; lastInput = T; });
+  renderer.setAnimationLoop((now) => {
+    if (!alive || document.hidden || !host.clientWidth || !inView) { lastTick = 0; return; }
+    const busy = lively || intro < 1 || turning || T - lastInput < 2;
+    const gap = 1000 / FPS[busy ? 0 : 1];
+    if (!reduce && lastDraw && now - lastDraw < gap - 3) return;
+    const dt = lastTick ? Math.min((now - lastTick) / 1000, 0.1) : 1 / 60;
+    lastTick = now;
+    T += dt; // also without motion, so a speaker's turn still ends
+    if (!reduce) {
+      if (intro < 1) intro = Math.min(1, intro + dt / 2.6);
+      if (!touched) placeCamera();
+      if (hoverAt) {
+        const hit = pickAt(hoverAt[0], hoverAt[1]); hoverAt = null;
+        const id = hit?.object.userData.id || null;
+        hoverId = id;
+        renderer.domElement.style.cursor = id || hit?.object.userData.empty ? 'pointer' : '';
+      }
+      animate(dt);
       dirty = true;
+    } else if (dirty) {
+      animate(1);
     }
     if (controls.update()) dirty = true;
-    if (!dirty) { lastFrame = 0; return; }
+    if (!dirty) return;
     dirty = false;
-    const now = performance.now();
-    if (lastFrame) {
-      avg = avg * 0.9 + (now - lastFrame) * 0.1;
-      if (++frames > 40 && avg > 30 && ratioStep < RATIOS.length - 1) { renderer.setPixelRatio(RATIOS[++ratioStep]); resize(); frames = 0; avg = 16; }
+    // If frames come much slower than asked for, draw fewer pixels.
+    if (lastDraw) {
+      avg = avg * 0.9 + (now - lastDraw) * 0.1;
+      if (++frames > 50 && avg > Math.max(gap * 1.5, 34) && ratioStep < RATIOS.length - 1) { renderer.setPixelRatio(RATIOS[++ratioStep]); resize(); frames = 0; avg = gap; }
     }
-    lastFrame = now;
+    lastDraw = now;
     fadeLabels();
     renderer.render(scene, camera);
     labels.render(scene, camera);
@@ -747,20 +1099,21 @@ export function createOffice(host, { onPick, onEmpty, topInset = () => 0 } = {})
 
   resize();
   renderer.shadowMap.needsUpdate = true;
-  if (location.search.includes('o3debug')) window.__o3 = { scene, camera, people, THREE, host };
+  if (location.search.includes('o3debug')) window.__o3 = { scene, camera, people, THREE, host, renderer };
 
   return {
     update,
     pulse,
     resize,
     redrawBoard: drawBoard,
+    setTheme(dark) { look = dark ? LOOKS.evening : LOOKS.day; applyLook(); },
     dispose() {
       alive = false;
       renderer.setAnimationLoop(null);
-      ro.disconnect(); clearInterval(clockTimer); controls.dispose();
-      scene.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); } });
+      ro.disconnect(); io.disconnect(); clearInterval(clockTimer); controls.dispose();
+      scene.traverse((o) => { if (o.isMesh || o.isPoints) { o.geometry.dispose(); } });
       renderer.dispose();
-      renderer.domElement.remove(); labels.domElement.remove();
+      renderer.domElement.remove(); labels.domElement.remove(); vignette.remove();
     },
   };
 }

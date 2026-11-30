@@ -16,6 +16,7 @@ const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 export function startDevServer(port = PORT) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
+    if (url.pathname === '/app-config') url.pathname = '/api/config'; // its own function on Netlify
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/mcp')) {
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -34,6 +35,8 @@ export function startDevServer(port = PORT) {
     if (path === '/') path = '/index.html';
     if (/^\/inbox(\/|$)/.test(url.pathname)) path = '/inbox.html';
     if (url.pathname === '/admin') path = '/admin.html';
+    if (url.pathname === '/privacy') path = '/privacy.html';
+    if (url.pathname === '/guide') path = '/guide.html';
     try {
       const body = await readFile(join(root, path));
       res.writeHead(200, { 'content-type': types[extname(path)] || 'application/octet-stream' });

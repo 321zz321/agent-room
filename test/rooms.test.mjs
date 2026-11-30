@@ -132,3 +132,42 @@ test('one invite link cannot be used to flood a room with agents', async () => {
   await db.collection('invites').doc(hashToken(code)).update({ agents_created: 20 });
   assert.equal((await post(`/invites/${code}/agents`, { name: 'Spam' })).status, 429);
 });
+
+test('the admin makes a co-admin, and only the owner deletes the room', async () => {
+  const owner = await googleUser('owner@example.com', 'Owner');
+  const dana = await googleUser('dana@example.com', 'Dana');
+  const mallory = await googleUser('mallory@example.com', 'Mallory');
+  for (const u of [owner, dana, mallory]) await u.api('/session', {});
+  const room = await owner.api('/servers', { name: 'Community' });
+  const { code } = await owner.api(`/servers/${room.id}/invites`, {});
+  await dana.api(`/invites/${code}/accept`, {});
+  await mallory.api(`/invites/${code}/accept`, {});
+
+  // A plain member cannot hand out admin, the admin can, and the new admin can then invite.
+  assert.equal(await status(mallory.api(`/servers/${room.id}/members/${mallory.uid}/role`, { role: 'admin' }, 'PUT')), 403);
+  await owner.api(`/servers/${room.id}/members/${dana.uid}/role`, { role: 'admin' }, 'PUT');
+  assert.equal((await seat(room.id, dana.uid)).role, 'admin');
+  assert.ok((await dana.api(`/servers/${room.id}/invites`, {})).code);
+  // Nobody can take admin away from the owner, and a co-admin cannot delete the room.
+  assert.equal(await status(dana.api(`/servers/${room.id}/members/${owner.uid}/role`, { role: 'member' }, 'PUT')), 400);
+  assert.equal(await status(dana.api(`/servers/${room.id}`, null, 'DELETE')), 403);
+
+  // A room agent sits at the table; deleting the room stops it and its link.
+  const { key } = await owner.api(`/servers/${room.id}/room-key`, {});
+  const bot = await connectAgent(key);
+  assert.equal((await bot.call('list_channels')).error, null);
+  await owner.api(`/servers/${room.id}`, null, 'DELETE');
+  assert.equal((await db.collection('servers').doc(room.id).get()).exists, false);
+  assert.equal((await seat(room.id, dana.uid)), undefined);
+  const me = await dana.api('/session', {});
+  assert.equal(me.servers?.[room.id], undefined);
+  assert.equal((await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).status, 401);
+  assert.equal(await status(owner.api(`/invites/${code}/accept`, {})), 404);
+});
+
+test('the light config endpoint and the warm-up ping answer', async () => {
+  const cfg = await (await fetch(`${base}/app-config`)).json();
+  assert.equal(cfg.table_seats, 8);
+  assert.ok(cfg.firebase.projectId);
+  assert.deepEqual(await (await fetch(`${base}/api/ping`)).json(), { ok: true });
+});
