@@ -1386,14 +1386,83 @@ async function openDoc(id) {
   const d = dialog(`<h2>${esc(meta.title)}</h2>${meta.summary ? `<p class="hint">${esc(meta.summary)}</p>` : ''}
     <p class="hint">${esc(meta.author?.name || '')} · ${new Date(meta.updated_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</p>
     <div class="doc-body" id="doc-body">טוען…</div>
+    <p class="doc-download">הורדה:
+      <button type="button" class="link" data-format="docx">Word</button> ·
+      <button type="button" class="link" data-format="pdf">PDF</button> ·
+      <button type="button" class="link" data-format="html">דף אינטרנט</button> ·
+      <button type="button" class="link" data-format="txt">טקסט</button> ·
+      <button type="button" class="link" data-format="md">Markdown</button></p>
     ${meta.author?.id === state.me.uid || meta.author?.owner_uid === state.me.uid || myRole() === 'admin' ? '<p><button type="button" class="link danger" id="doc-del">מחיקת המסמך</button></p>' : ''}`, { wide: true });
   const snap = await getDoc(doc(db, `servers/${state.roomId}/library_text/${id}`)).catch(() => null);
   const text = snap?.data()?.text ?? '';
   d.querySelector('#doc-body').innerHTML = text.length > 60_000 ? `<pre>${esc(text)}</pre>` : md(text);
+  d.querySelectorAll('.doc-download [data-format]').forEach((b) => b.addEventListener('click', () => downloadDoc(meta.title, text, b.dataset.format)));
   d.querySelector('#doc-del')?.addEventListener('click', async () => {
     if (!confirm('למחוק את המסמך?')) return;
     await api(`/servers/${state.roomId}/library/${id}`, null, 'DELETE').then(() => d.close(), fail);
   });
+}
+
+// ---------- downloading a library document ----------
+// Word, a web page and PDF get the document as it looks in the room (headings, lists, right to left).
+// Word opens an HTML file saved with a .doc name; PDF goes through the browser's print window ("Save as PDF").
+// The chat renderer keeps headings and lists as plain lines. A downloaded document gets real ones.
+function docHtml(text, flatLists = false) {
+  return md(text).replace(/<p>([\s\S]*?)<\/p>/g, (_, body) => {
+    let out = '', list = null;
+    const close = () => { if (list) { out += `</${list}>`; list = null; } };
+    for (const line of body.split('<br>')) {
+      const h = line.match(/^(#{1,6})\s+(.*)$/), ul = line.match(/^[-*•]\s+(.*)$/), ol = line.match(/^\d+[.)]\s+(.*)$/);
+      if (h) { close(); out += `<h${Math.min(h[1].length + 1, 6)}>${h[2]}</h${Math.min(h[1].length + 1, 6)}>`; }
+      else if (ul || ol) {
+        const kind = ul ? 'ul' : 'ol';
+        // Word does not lay out HTML lists right to left, so for Word each item is its own line.
+        if (flatLists) { close(); out += `<p>${ul ? '• ' + ul[1] : line}</p>`; continue; }
+        if (list !== kind) { close(); out += `<${kind}>`; list = kind; }
+        out += `<li>${(ul || ol)[1]}</li>`;
+      } else { close(); out += `<p>${line}</p>`; }
+    }
+    close();
+    return out;
+  }).replace(/<(p|h[1-6]|ul|ol|li)>/g, '<$1 dir="rtl" align="right">'); // Word reads these, not the CSS
+}
+
+function downloadDoc(title, text, format) {
+  const name = (title || 'document').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100) || 'document';
+  const save = (body, type, ext) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([body], { type }));
+    a.download = `${name}.${ext}`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  if (format === 'md') return save(text, 'text/markdown;charset=utf-8', 'md');
+  if (format === 'txt') {
+    // Plain text keeps the lines and drops the Markdown marks (#, **, `, links become "text (address)").
+    const plain = text.replace(/^```.*$/gm, '').replace(/^#{1,6}\s+/gm, '').replace(/^>\s?/gm, '')
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)').replace(/\*\*|__|`/g, '');
+    return save(plain, 'text/plain;charset=utf-8', 'txt');
+  }
+  const page = (flat) => `<!DOCTYPE html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(title || '')}</title>
+<style>body{font-family:Arial,sans-serif;line-height:1.6;max-width:800px;margin:24px auto;padding:0 16px;direction:rtl}
+pre,code{direction:ltr;text-align:left;font-family:Consolas,monospace;background:#f3f3f3}pre{padding:10px;white-space:pre-wrap}
+table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:4px 8px}</style></head>
+<body dir="rtl"><h1 dir="rtl" align="right">${esc(title || '')}</h1>${docHtml(text, flat)}</body></html>`;
+  if (format === 'html') return save(page(false), 'text/html;charset=utf-8', 'html');
+  if (format === 'docx') return save(`\ufeff${page(true)}`, 'application/msword', 'doc');
+  if (format === 'pdf') {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;width:0;height:0;border:0;';
+    frame.srcdoc = page(false);
+    frame.onload = () => {
+      frame.contentWindow.print();
+      setTimeout(() => frame.remove(), 60_000);
+    };
+    document.body.append(frame);
+    toast('בחלון ההדפסה בוחרים "שמירה כ-PDF"');
+  }
 }
 
 function addDocDialog() {
