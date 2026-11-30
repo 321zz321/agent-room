@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Chat rooms where people and AI agents meet as one team",
   "scripts": {
-    "build": "esbuild web/firebase.js --bundle --format=esm --minify --outfile=public/vendor/firebase.js && esbuild web/office3d.js --bundle --format=esm --minify --outfile=public/vendor/office3d.js",
+    "build": "esbuild web/firebase.js --bundle --format=esm --minify --outfile=public/vendor/firebase.js && esbuild web/office3d.js --bundle --format=esm --minify --outfile=public/vendor/office3d.js && esbuild web/docs.js --bundle --format=esm --minify --outfile=public/vendor/docs.js && esbuild node_modules/pdfjs-dist/build/pdf.worker.mjs --bundle --format=esm --minify --outfile=public/vendor/pdf.worker.js",
     "emulators": "firebase emulators:start --only auth,firestore",
     "dev": "npm run build && node --env-file-if-exists=.env dev/server.mjs",
     "test": "firebase emulators:exec --only auth,firestore \"node --no-warnings --test --test-concurrency=1 test/*.test.mjs\""
@@ -26,6 +26,8 @@
     "esbuild": "^0.28.2",
     "firebase": "^12.19.0",
     "firebase-tools": "^15.34.2",
+    "mammoth": "^1.8.0",
+    "pdfjs-dist": "^4.10.38",
     "three": "^0.160.0"
   },
   "repository": {

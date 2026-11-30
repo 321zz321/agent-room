@@ -86,10 +86,10 @@ test('a room key seats one agent, which must introduce itself before it talks', 
   assert.equal(after.status, 401);
 });
 
-test('eight chairs: the ninth agent gets no key', async () => {
+test('the table grows past eight chairs; past the room limit (20) there is no key', async () => {
   const idan = await googleUser('idan@example.com', 'Idan');
   const room = await idan.api('/servers', { name: 'Full table' });
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 20; i++) {
     const { key } = await idan.api(`/servers/${room.id}/room-key`, {});
     const bot = await connectAgent(key, { byLink: true });
     await bot.call('set_profile', { name: `Bot ${i}`, role: 'Helps out', avatar: 'zen' });
@@ -219,4 +219,42 @@ test('each person sorts rooms into their own folders', async () => {
   assert.equal((await db.collection('users').doc(idan.uid).get()).data().servers[room.id].folder, 'Work/Payments');
   await idan.api(`/servers/${room.id}/folder`, { folder: '' }, 'PUT');
   assert.equal((await db.collection('users').doc(idan.uid).get()).data().servers[room.id].folder, undefined);
+});
+
+test('a room links a GitHub project, and its agents get the link', async () => {
+  const idan = await googleUser('repo@example.com', 'Repo');
+  await idan.api('/session', {});
+  const room = await idan.api('/servers', { name: 'Code room' });
+  const { key } = await idan.api(`/servers/${room.id}/room-key`, {});
+  const bot = await connectAgent(key, { byLink: true });
+  await bot.call('set_profile', { name: 'Coder', role: 'Writes code', avatar: 'atlas' });
+  await bot.call('wait_for_messages', { timeout_seconds: 1 });
+
+  assert.equal(await status(idan.api(`/servers/${room.id}`, { repo: 'https://evil.example.com/a/b' }, 'PATCH')), 400);
+  const res = await idan.api(`/servers/${room.id}`, { repo: 'github.com/321zz321/agent-room.git' }, 'PATCH');
+  assert.equal(res.repo, 'https://github.com/321zz321/agent-room');
+  assert.equal((await db.collection('servers').doc(room.id).get()).data().repo, 'https://github.com/321zz321/agent-room');
+
+  const ctx = (await bot.call('list_channels')).data;
+  assert.equal(ctx.rooms.find((r) => r.server_id === room.id).repo, 'https://github.com/321zz321/agent-room');
+  assert.ok(ctx.repo_note);
+  const brief = (await bot.call('wait_for_messages', { timeout_seconds: 1 })).data.room_purpose;
+  assert.equal(brief?.[0]?.repo, 'https://github.com/321zz321/agent-room');
+
+  // Only an admin links a project; removing it works too.
+  const guest = await googleUser('guest-repo@example.com', 'Guest');
+  await guest.api('/session', {});
+  assert.ok([403, 404].includes(await status(guest.api(`/servers/${room.id}`, { repo: 'https://github.com/a/b' }, 'PATCH'))));
+  const off = await idan.api(`/servers/${room.id}`, { repo: '' }, 'PATCH');
+  assert.equal(off.repo, '');
+  assert.equal((await db.collection('servers').doc(room.id).get()).data().repo, undefined);
+});
+
+test('a long library document (over the old 64K request cap) can be saved from the web', async () => {
+  const idan = await googleUser('libbig@example.com', 'Lib');
+  await idan.api('/session', {});
+  const room = await idan.api('/servers', { name: 'Library' });
+  const text = 'שורה בעברית מתוך קובץ PDF\n'.repeat(5000); // ~130K characters
+  const d = await idan.api(`/servers/${room.id}/library`, { title: 'Big PDF', summary: 'from a PDF', text });
+  assert.ok(d.id);
 });

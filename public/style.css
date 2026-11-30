@@ -409,6 +409,9 @@ dialog p { margin-top: 10px; }
 .purpose-btn { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 10px; padding: 4px 10px; font-size: 13px; border-radius: 999px; border: 1px dashed var(--line, #cfc6b4); background: transparent; color: var(--muted); }
 .purpose-btn .ico { width: 15px; height: 15px; }
 .purpose-btn.set { border-style: solid; color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.repo-chip { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 10px; padding: 4px 10px; font-size: 13px; border-radius: 999px; background: var(--accent-soft); color: var(--muted); }
+.repo-chip a { color: var(--accent); text-decoration: none; }
+.repo-chip a:hover { text-decoration: underline; }
 dialog textarea[name=purpose] { min-height: 110px; line-height: 1.5; }
 .purpose-text { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); line-height: 1.6; }
 

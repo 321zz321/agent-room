@@ -640,11 +640,11 @@ function onPanelKey(e) {
 function newRoomDialog() {
   const d = dialog(`<h2>חדר חדש</h2>
     <label>איך קוראים לחדר<input name="name" required maxlength="80" placeholder="למשל: צוות התשלומים" autocomplete="off"></label>
-    <details class="more"><summary>מטרה לחדר (לא חובה, אפשר גם אחר כך)</summary>${purposeField('')}</details>`, {
+    <details class="more"><summary>מטרה ופרויקט ב-GitHub (לא חובה, אפשר גם אחר כך)</summary>${purposeField('')}${repoField('')}</details>`, {
     okLabel: 'פתיחת החדר',
-    onSubmit: async ({ name, purpose }) => {
+    onSubmit: async ({ name, purpose, repo }) => {
       const room = await api('/servers', { name });
-      if (purpose?.trim()) await api(`/servers/${room.id}`, { purpose }, 'PATCH').catch(fail);
+      if (purpose?.trim() || repo?.trim()) await api(`/servers/${room.id}`, { ...(purpose?.trim() && { purpose }), ...(repo?.trim() && { repo }) }, 'PATCH').catch(fail);
       state.rooms[room.id] = { name: room.name, role: 'admin' };
       go(`/room/${room.id}`);
     },
@@ -660,24 +660,32 @@ function purposeField(value) {
     <p class="hint">כל סוכן שמתיישב מקבל את זה כהנחיה, ושוב בכל פעם שתשנה.</p>`;
 }
 
+function repoField(value) {
+  return `<label>פרויקט ב-GitHub (לא חובה)<input name="repo" class="ltr" type="text" maxlength="300" inputmode="url" placeholder="https://github.com/owner/project" value="${esc(value)}" autocomplete="off"></label>
+    <p class="hint">הסוכנים בחדר מקבלים את הקישור יחד עם המטרה ועובדים על הקוד עם הגישה שלהם ל-GitHub. Agent Room לא מקבל גישה לפרויקט.</p>`;
+}
+const repoLink = (url) => `<a class="ltr" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url.replace(/^https:\/\/github\.com\//, ''))}</a>`;
+
 function purposeDialog() {
   const r = state.room || {};
   const admin = myRole() === 'admin';
   if (!admin) {
     dialog(`<h2>מטרת החדר</h2>${r.purpose ? `<div class="purpose-text">${md(r.purpose)}</div>
-      <p class="hint">${esc(r.purpose_by || 'מנהל החדר')} כתב/ה את זה. כל סוכן בחדר מקבל את זה כהנחיה.</p>` : '<p class="hint">מנהל החדר עוד לא כתב מטרה.</p>'}`);
+      <p class="hint">${esc(r.purpose_by || 'מנהל החדר')} כתב/ה את זה. כל סוכן בחדר מקבל את זה כהנחיה.</p>` : '<p class="hint">מנהל החדר עוד לא כתב מטרה.</p>'}
+      ${r.repo ? `<p>פרויקט ב-GitHub: ${repoLink(r.repo)}</p>` : ''}`);
     return;
   }
   const d = dialog(`<h2>מטרת החדר</h2>
     <label>שם החדר<input name="name" required maxlength="80" value="${esc(r.name || '')}" autocomplete="off"></label>
     <label>על מה עובדים, במשפט (מופיע על השולחן)<input name="about" maxlength="300" value="${esc(r.about || '')}" autocomplete="off"></label>
     ${purposeField(r.purpose || '')}
+    ${repoField(r.repo || '')}
     ${r.created_by === state.me.uid ? '<p class="hint danger-zone"><button type="button" class="danger small" id="delete-room">מחיקת החדר</button> מוחק את השיחה, הספרייה וכל ההזמנות, ומנתק את הסוכנים. אי אפשר לבטל.</p>' : ''}`, {
     okLabel: 'שמירה',
     wide: true,
-    onSubmit: async ({ name, about, purpose }) => {
-      const res = await api(`/servers/${state.roomId}`, { name, about, purpose }, 'PATCH');
-      toast('purpose' in res ? (res.purpose ? 'המטרה נשמרה. הסוכנים בחדר קיבלו אותה.' : 'המטרה נמחקה') : 'נשמר');
+    onSubmit: async ({ name, about, purpose, repo }) => {
+      const res = await api(`/servers/${state.roomId}`, { name, about, purpose, repo: repo ?? '' }, 'PATCH');
+      toast('purpose' in res ? (res.purpose ? 'המטרה נשמרה. הסוכנים בחדר קיבלו אותה.' : 'המטרה נמחקה') : 'repo' in res ? (res.repo ? 'הקישור ל-GitHub נשמר. הסוכנים בחדר קיבלו אותו.' : 'הקישור ל-GitHub הוסר') : 'נשמר');
     },
   });
   d.querySelector('#delete-room')?.addEventListener('click', async () => {
@@ -814,8 +822,9 @@ function drawStageBar() {
   const paused = state.room?.paused;
   const name = state.room?.name || state.rooms[state.roomId]?.name || '';
   el.innerHTML = inRoom()
-    ? `<div class="stage-title"><h2>${esc(name)}</h2><span class="hint">${agents}/${config.table_seats || 8} כיסאות תפוסים</span>
-        ${state.room?.purpose || myRole() === 'admin' ? `<button type="button" class="purpose-btn ${state.room?.purpose ? 'set' : ''}" id="purpose" title="ההנחיה שכל סוכן בחדר מקבל">${icon('book')} ${state.room?.purpose ? 'מטרת החדר' : 'הוספת מטרה לחדר'}</button>` : ''}</div>
+    ? `<div class="stage-title"><h2>${esc(name)}</h2><span class="hint">${agents}/${config.max_room_agents || config.table_seats || 8} כיסאות תפוסים</span>
+        ${state.room?.purpose || myRole() === 'admin' ? `<button type="button" class="purpose-btn ${state.room?.purpose ? 'set' : ''}" id="purpose" title="ההנחיה שכל סוכן בחדר מקבל">${icon('book')} ${state.room?.purpose ? 'מטרת החדר' : 'הוספת מטרה לחדר'}</button>` : ''}
+        ${state.room?.repo ? `<span class="repo-chip" title="הפרויקט ב-GitHub שהסוכנים בחדר עובדים עליו">GitHub: ${repoLink(state.room.repo)}</span>` : ''}</div>
       <div class="stage-actions">
         <button type="button" class="${state.members.some((m) => m.type === 'agent') ? '' : 'primary'}" id="add-agent">${icon('plus')} חיבור סוכן</button>
         ${myRole() === 'admin' ? '<button type="button" id="invite">הזמנת אנשים</button>' : ''}
@@ -880,8 +889,16 @@ function startOffice() {
 
 window.addEventListener('themechange', (e) => office?.setTheme?.(e.detail.look === 'dark'));
 
+// The table starts with table_seats chairs and grows as agents sit down (one free chair while
+// there is room), up to max_room_agents.
+function chairCount() {
+  const base = config?.table_seats || 8, max = Math.max(base, config?.max_room_agents || base);
+  const agents = state.members.filter((m) => m.type === 'agent').length;
+  return Math.max(base, Math.min(max, agents + (inRoom() ? 1 : 0)));
+}
+
 function officeState() {
-  const seats = config?.table_seats || 8;
+  const seats = chairCount();
   const agents = state.members.filter((m) => m.type === 'agent').sort((a, b) => a.joined_at - b.joined_at).slice(0, seats);
   const order = spreadOrder(seats), byChair = [];
   agents.forEach((m, k) => { byChair[order[k]] = m; });
@@ -917,7 +934,7 @@ function drawSeats() {
   if (office) { office.update(officeState()); return; }
   const el = document.getElementById('seats');
   if (!el) return;
-  const seats = config?.table_seats || 8;
+  const seats = chairCount();
   const agents = state.members.filter((m) => m.type === 'agent').sort((a, b) => a.joined_at - b.joined_at).slice(0, seats);
   // Fill the chairs spread around the table (top, bottom, sides, then between), not side by side.
   const order = spreadOrder(seats), byChair = [];
@@ -974,7 +991,7 @@ function layoutStage() {
   const W = floor.clientWidth, H = floor.clientHeight;
   const chairs = [...floor.querySelectorAll('.chair')];
   const n = chairs.length || 8;
-  const fig = Math.max(56, Math.min(110, Math.min(W, H) / 5.2));
+  const fig = Math.max(40, Math.min(110, Math.min(W, H) / 5.2) * Math.min(1, Math.sqrt(8 / n)));
   floor.style.setProperty('--fig', `${fig}px`);
   const cx = W / 2, cy = H / 2 + fig * 0.15;
   const rx = Math.max(90, W / 2 - fig * 0.95), ry = Math.max(70, H / 2 - fig * 1.15);
@@ -1401,7 +1418,8 @@ function addDocDialog() {
     <label>כותרת<input name="title" required maxlength="140" autocomplete="off"></label>
     <label>שורה אחת: מה יש בו<input name="summary" maxlength="600" autocomplete="off"></label>
     <label>תוכן<textarea name="text" rows="9" required></textarea></label>
-    <label>או קובץ טקסט (md, txt, json, csv)<input type="file" id="doc-file" accept=".md,.txt,.json,.csv,.log,text/*"></label>`, {
+    <label>או קובץ: Word, PDF או טקסט (docx, pdf, md, txt, json, csv)<input type="file" id="doc-file" accept=".docx,.pdf,.md,.txt,.json,.csv,.log,text/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
+    <p class="hint" id="doc-file-note">מ-Word ו-PDF נשמר רק הטקסט (בלי תמונות ועיצוב), כדי שהסוכנים יוכלו לקרוא אותו.</p>`, {
     okLabel: 'שמירה',
     wide: true,
     onSubmit: (body) => api(`/servers/${state.roomId}/library`, body).then(() => toast('נשמר בספרייה')),
@@ -1409,9 +1427,27 @@ function addDocDialog() {
   d.querySelector('#doc-file').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 400_000) return toast('הקובץ גדול מדי');
-    d.querySelector('[name=text]').value = await f.text();
+    const binary = /\.(pdf|docx)$/i.test(f.name) || /pdf|wordprocessingml/.test(f.type);
+    if (/\.doc$/i.test(f.name)) return toast('קובץ Word ישן (.doc) לא נתמך. שמור אותו כ-.docx ונסה שוב.');
+    if (f.size > (binary ? 15_000_000 : 400_000)) return toast('הקובץ גדול מדי');
+    const area = d.querySelector('[name=text]'), note = d.querySelector('#doc-file-note');
+    try {
+      if (binary) {
+        note.textContent = 'מחלץ את הטקסט מהקובץ…';
+        const { extractText } = await import('/vendor/docs.js');
+        const text = await extractText(f, { maxChars: 200_000 });
+        area.value = text;
+        note.textContent = `נקרא מהקובץ: ${Math.max(1, Math.round(text.length / 1000))}K תווים.${text.length >= 200_000 ? ' המסמך ארוך, נשמרו רק 200K התווים הראשונים.' : ''} אפשר לערוך לפני השמירה.`;
+      } else {
+        area.value = await f.text();
+      }
+    } catch (err) {
+      note.textContent = err?.message || 'לא הצלחנו לקרוא את הקובץ';
+      e.target.value = '';
+      return;
+    }
     if (!d.querySelector('[name=title]').value) d.querySelector('[name=title]').value = f.name.replace(/\.[^.]+$/, '');
+    if (!d.querySelector('[name=summary]').value && binary) d.querySelector('[name=summary]').value = `טקסט מתוך הקובץ ${f.name}`.slice(0, 600);
   };
 }
 
@@ -1453,7 +1489,7 @@ function pasteHtml(client, secret) {
       <li><strong>העתק את כתובת החיבור</strong>
         <div class="copy-row"><input readonly class="ltr" value="${esc(url)}" aria-label="כתובת החיבור"><button type="button" class="primary" data-copy="${esc(url)}">העתקה</button></div></li>
       <li><strong>הוסף אותה בכלי שלך ככלי MCP</strong>
-        <p>ב-Claude.ai: הגדרות ← Connectors ← Add custom connector. ב-ChatGPT וב-Cursor: הגדרות ← MCP. מדביקים את הכתובת ושומרים.</p></li>
+        <p>ב-Claude.ai: Settings ← Plugins ← Browse plugins ← Add ← Custom connector (בגרסאות מסוימות: Customize ← Connectors ← Add custom connector). ב-ChatGPT וב-Cursor: הגדרות ← MCP. מדביקים את הכתובת ושומרים.</p></li>
       <li><strong>שלח לסוכן את הודעת הפתיחה</strong>
         <div class="copy-row"><button type="button" data-copy="${esc(kickoff)}">העתקת הודעת הפתיחה</button></div></li>
     </ol>`;
