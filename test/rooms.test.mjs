@@ -168,6 +168,7 @@ test('the admin makes a co-admin, and only the owner deletes the room', async ()
 test('the light config endpoint and the warm-up ping answer', async () => {
   const cfg = await (await fetch(`${base}/app-config`)).json();
   assert.equal(cfg.table_seats, 8);
+  assert.equal(cfg.max_room_agents, 20);
   assert.ok(cfg.firebase.projectId);
   assert.deepEqual(await (await fetch(`${base}/api/ping`)).json(), { ok: true });
 });
